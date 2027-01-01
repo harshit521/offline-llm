@@ -26,6 +26,28 @@ async def stream_and_persist(
 ) -> AsyncGenerator[str, None]:
 
     chunks = []
+    persisted = False
+
+    def save_partial_on_error() -> None:
+        """Persist already-streamed text after a failure, never overwriting a regeneration."""
+        nonlocal persisted
+
+        if persisted or replace_message_id is not None:
+            return
+
+        text = "".join(chunks).strip()
+        if not text:
+            return
+
+        saved = save_assistant_message(
+            conversation_id,
+            text,
+            replace_message_id=None,
+        )
+        if saved is None:
+            logger.error("Could not save partial assistant response")
+        else:
+            persisted = True
 
     try:
         async with aclosing(stream_chat(
@@ -61,6 +83,7 @@ async def stream_and_persist(
                             "Could not save assistant response"
                         )
 
+                    persisted = True
                     yield "data: [DONE]\n\n"
                     return
 
@@ -79,7 +102,7 @@ async def stream_and_persist(
             conversation_id,
         )
 
-        if replace_message_id is None:
+        if replace_message_id is None and not persisted:
             text = "".join(chunks).strip()
 
             saved = save_assistant_message(
@@ -96,26 +119,26 @@ async def stream_and_persist(
 
     except httpx.HTTPStatusError as exc:
         logger.exception("llama.cpp returned an HTTP error")
-        error = f"llama.cpp returned HTTP {exc.response.status_code}"
-        yield f"data: {json.dumps({'error': error})}\n\n"
-
-    except httpx.HTTPStatusError as exc:
-        logger.exception("llama.cpp returned an HTTP error")
+        save_partial_on_error()
         error = f"llama.cpp returned HTTP {exc.response.status_code}"
         yield f"data: {json.dumps({'error': error})}\n\n"
 
     except httpx.TimeoutException:
         logger.exception("Model request timed out")
-        yield f"data: {json.dumps({'error': 'Model request timed out'})}\n\n"
+        save_partial_on_error()
+        yield f"data: {json.dumps({'error': 'The model request timed out.'})}\n\n"
 
     except httpx.HTTPError:
         logger.exception("Model connection failed")
-        yield f"data: {json.dumps({'error': 'Unable to connect to model server'})}\n\n"
+        save_partial_on_error()
+        yield f"data: {json.dumps({'error': 'Unable to connect to the model server.'})}\n\n"
 
     except RuntimeError as exc:
         logger.exception("Model streaming failed")
+        save_partial_on_error()
         yield f"data: {json.dumps({'error': str(exc)})}\n\n"
 
     except Exception:
         logger.exception("Generation or persistence failed")
+        save_partial_on_error()
         yield f"data: {json.dumps({'error': 'Unable to complete response'})}\n\n"

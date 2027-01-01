@@ -4,9 +4,9 @@ A private, local intelligence platform that runs entirely on your device. No clo
 
 ## Overview
 
-Offline LLM is a full-stack application for interacting with local language models through a web interface. It connects to a `llama.cpp` inference server, provides a persistent chat workspace, manages a registry of GGUF models (including downloads from Hugging Face), and monitors the runtime.
+Offline LLM is a full-stack application for interacting with local language models through a web interface. It connects to a `llama.cpp` inference server, provides a persistent chat workspace with conversation memory, manages a registry of GGUF models (including downloads from Hugging Face), indexes local documents for retrieval-augmented generation (RAG), and monitors the runtime.
 
-The entire stack is designed for privacy: prompts, documents, and conversations never leave your machine.
+The entire stack is designed for privacy: prompts, uploaded documents, embeddings, and conversations never leave your machine.
 
 ## Technology Stack
 
@@ -16,8 +16,9 @@ The entire stack is designed for privacy: prompts, documents, and conversations 
 | **Styling** | Tailwind CSS 3, PostCSS, Autoprefixer | Utility-first styling with custom editorial design |
 | **Routing** | react-router-dom 6 | Client-side routing for 6 pages |
 | **Backend** | FastAPI 0.162, Python 3.13 | REST API, request validation, OpenAPI docs |
-| **Persistence** | SQLAlchemy 2.1 + SQLite | Conversations, messages, model registry |
-| **Inference** | llama.cpp, GGUF models | Local LLM inference via OpenAI-compatible API |
+| **Persistence** | SQLAlchemy 2.1 + SQLite | Conversations, memory summaries, model registry, documents, chunks |
+| **Inference** | llama.cpp, GGUF models | Local chat and embedding inference via OpenAI-compatible APIs |
+| **Documents / RAG** | pypdf, python-docx, numpy, optional Chroma | Text extraction, chunking, embeddings, vector search |
 | **HTTP** | httpx (async) | Async HTTP client for backend communication |
 | **Validation** | Pydantic 2.12 | Request body validation |
 | **Testing** | unittest, Vitest, Testing Library | Backend and frontend test suites |
@@ -32,15 +33,30 @@ offline-llm/
 │   ├── models.py           # SQLAlchemy tables, sessions, index migration
 │   ├── conversations.py    # Conversation/message persistence helpers
 │   ├── chat_service.py     # Streaming generation + assistant persistence
+│   ├── context_manager.py  # Token counting and history trimming
+│   ├── context_service.py  # Context assembly + memory injection
+│   ├── memory_service.py   # Rolling conversation summaries
 │   ├── registry.py         # GGUF validation, registration, serialization
 │   ├── downloads.py        # Hugging Face download jobs + SSE progress
 │   ├── runtime.py          # Managed llama-server lifecycle
 │   ├── llama_client.py     # Async client for llama.cpp API
-│   ├── routes/             # chat, model, and system route handlers
+│   ├── rag_config.py       # Document / embedding / retrieval settings
+│   ├── documents.py        # Upload, extraction, indexing, deletion
+│   ├── chunking.py         # Recursive overlapping text chunks
+│   ├── embeddings.py       # Embedding client + task prefixes
+│   ├── embedding_server.py # Managed embedding llama-server lifecycle
+│   ├── rag.py              # Retrieval, context injection, source payloads
+│   ├── vector_store.py     # SQLite/numpy or Chroma vector backends
+│   ├── rag_models.py       # Document, chunk, and vector tables
+│   ├── routes/             # chat, model, system, and document/RAG routes
 │   ├── tests/              # unittest suite
 │   ├── models/             # Downloaded/registered GGUF files (gitignored)
+│   ├── documents/          # Uploaded document originals (gitignored)
+│   ├── vectordb/           # Chroma data when enabled (gitignored)
 │   ├── logs/               # Managed llama-server logs (gitignored)
+│   ├── RAG.md              # Detailed document/RAG setup and tuning notes
 │   ├── requirements.txt    # Python dependencies
+│   ├── requirements-chroma.txt # Optional Chroma backend
 │   └── .env.example        # Environment variable template
 ├── web/                    # React TypeScript frontend
 │   ├── src/
@@ -65,9 +81,12 @@ offline-llm/
 - [Node.js 20+](https://nodejs.org/) and npm (22 tested)
 - [`llama-server`](https://github.com/ggerganov/llama.cpp) on `PATH`
   (`brew install llama.cpp`)
-- A GGUF model file, or network access to Hugging Face
+- A GGUF chat model file, or network access to Hugging Face
+- Optionally, a GGUF embedding model (for example `nomic-embed-text-v1.5.Q8_0.gguf`)
+  to enable local document indexing and RAG chat
 
-You do **not** need to start `llama-server` yourself — the backend can manage it.
+You do **not** need to start `llama-server` yourself — the backend can manage it,
+including a separate embedding server when documents are used.
 
 ## Installation
 
@@ -96,19 +115,47 @@ cp web/.env.example web/.env.local   # optional
 ```
 
 Every backend setting has a default; see `api/.env.example` for the full list.
-The most relevant ones:
+The most relevant core settings:
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `MODELS_DIR` | `api/models` | Where GGUF files are stored |
 | `MODEL_LOG_DIR` | `api/logs` | Managed server logs |
-| `DATABASE_URL` | `sqlite:///api/database.sqlite` | Registry + conversations |
+| `DATABASE_URL` | `sqlite:///api/database.sqlite` | Registry, conversations, memory, documents |
 | `LLAMA_SERVER_BIN` | `llama-server` | Binary for managed instances |
 | `MODEL_PORT_START` / `MODEL_PORT_END` | `8081` / `8181` | Port scan range |
 | `MODEL_LOAD_TIMEOUT` | `180` | Seconds to wait for readiness |
+| `MODEL_GPU_LAYERS` / `MODEL_THREADS` | unset | Optional llama-server tuning |
 | `MODEL_REASONING` | `off` | `on` / `off` / `auto` |
 | `MAX_CHAT_TOKENS` | `8192` | Upper bound for `max_tokens` |
 | `LLAMA_BASE_URL` | `http://127.0.0.1:8080` | External server fallback |
+| `HF_ENDPOINT` | `https://huggingface.co` | Hugging Face mirror/endpoint |
+| `DOWNLOAD_CHUNK_SIZE` / `DOWNLOAD_TIMEOUT` | `1048576` / `60` | Download streaming controls |
+
+Document/RAG settings live in `api/rag_config.py` and are documented in depth in
+`api/RAG.md`:
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `EMBEDDING_MODEL_FILE` | unset | GGUF embedding model filename inside `MODELS_DIR` |
+| `EMBEDDING_BASE_URL` | unset | Use an externally run embedding server instead |
+| `EMBEDDING_CONTEXT` | `512` | Embedding server context window in tokens |
+| `EMBEDDING_POOLING` | `mean` | `none`, `mean`, `cls`, `last`, or `rank` |
+| `EMBEDDING_BATCH_SIZE` | `16` | Chunks per `/v1/embeddings` request |
+| `EMBEDDING_GPU_LAYERS` / `EMBEDDING_THREADS` | falls back to model settings | Embedding server resources |
+| `EMBEDDING_PORT_START` / `EMBEDDING_PORT_END` | `8200` / `8299` | Embedding server port range |
+| `EMBEDDING_DOC_PREFIX` / `EMBEDDING_QUERY_PREFIX` | empty | Task prefixes (e.g. nomic) |
+| `DOCUMENTS_DIR` | `api/documents` | Uploaded originals (git-ignored) |
+| `VECTOR_DB_DIR` | `api/vectordb` | Chroma data directory (git-ignored) |
+| `MAX_UPLOAD_MB` | `25` | Upload size limit |
+| `CHUNK_SIZE` / `CHUNK_OVERLAP` | `800` / `120` | Characters per chunk / overlap |
+| `RAG_TOP_K` | `4` | Excerpts retrieved per question |
+| `RAG_MIN_SCORE` | `0.25` | Minimum cosine similarity score |
+| `RAG_MAX_CONTEXT_CHARS` | `4000` | Cap on retrieved text injected into prompt |
+| `VECTOR_BACKEND` | `sqlite` | `sqlite` (numpy search) or `chroma` |
+
+To use Chroma, install `pip install -r api/requirements-chroma.txt` and set
+`VECTOR_BACKEND=chroma`.
 
 Frontend: `VITE_API_URL` (default `http://127.0.0.1:8000`).
 
@@ -152,6 +199,91 @@ uses it automatically.
 - **Safety** — only paths inside `MODELS_DIR` are accepted (traversal and
   symlink escapes rejected); duplicate registrations and downloads return 409.
 
+## Documents and RAG (Local Knowledge Base)
+
+The document pipeline is fully local and has two stages:
+
+1. **Ingestion** — upload PDF, DOCX, TXT, or Markdown files through
+   `POST /api/documents`. Files are stored under `DOCUMENTS_DIR`, text is
+   extracted (`pypdf` for PDFs, `python-docx` for DOCX, plain decoding for
+   TXT/MD), split into overlapping chunks (`CHUNK_SIZE` / `CHUNK_OVERLAP`),
+   embedded with the configured embedding model, and saved to the vector store.
+   Indexing runs in the background, so uploads return `202` with status
+   `PROCESSING`; documents end as `INDEXED` or `ERROR` (with an error message).
+2. **Retrieval and chat** — when a chat request uses documents
+   (`POST /api/rag/chat` or `/api/rag/chat/stream`, or the workspace's
+   "Answer from my documents" toggle), the latest user message is embedded,
+   the vector store returns the top-k enabled/indexed chunks above
+   `RAG_MIN_SCORE`, and the excerpts are injected as a system message with
+   numbered citations `[1]`, `[2]`, ... The model is instructed to cite
+   excerpts and to say when the documents do not contain the answer. Retrieved
+   text is never stored in the conversation database; only the user's original
+   message and the assistant reply are persisted. Replies include a `sources`
+   list (snippet, document name, page, score); streaming sends a `sources` SSE
+   event before content.
+
+Document management endpoints support listing, chunk preview, enabling or
+disabling a document for context, re-indexing, deleting one document (which
+removes its stored file, chunks, and vectors), and clearing all documents.
+Changing the embedding model marks existing documents `stale`; stale
+documents are skipped by retrieval until re-indexed. Uploaded files are
+deduplicated by SHA-256. Scanned/image-only PDFs have no text layer and end in
+`ERROR` (OCR is not supported).
+
+**Embedding model setup.** Put a GGUF embedding model in `api/models/` (for
+example `nomic-embed-text-v1.5.Q8_0.gguf`) and set in `api/.env`:
+
+```dotenv
+EMBEDDING_MODEL_FILE=nomic-embed-text-v1.5.Q8_0.gguf
+# nomic models need these task prefixes; keep the quotes to preserve the space:
+EMBEDDING_DOC_PREFIX="search_document: "
+EMBEDDING_QUERY_PREFIX="search_query: "
+```
+
+The backend lazily starts a second managed `llama-server` for embeddings on
+`EMBEDDING_PORT_START`–`EMBEDDING_PORT_END` (default `8200`–`8299`), separate
+from the chat model's port range and lifecycle. Alternatively set
+`EMBEDDING_BASE_URL` to use your own OpenAI-compatible embedding server and no
+managed embedding process is started. If neither is configured, documents
+cannot be indexed and the Documents page shows a warning. See `api/RAG.md` for
+tuning notes (`RAG_MIN_SCORE`, chunk size vs. `EMBEDDING_CONTEXT`, search-only
+testing, and vector backend choices).
+
+The default vector backend is `sqlite`: chunk vectors are stored as normalized
+float32 blobs in SQLite and searched with numpy cosine similarity. Set
+`VECTOR_BACKEND=chroma` after installing `requirements-chroma.txt` to use
+Chroma instead (persisted under `VECTOR_DB_DIR`).
+
+## Memory and Context Behavior
+
+Chat requests use the loaded model's configured context window
+(`model_context` from the managed runtime). Before calling llama.cpp, the
+backend builds the prompt in `context_service.py`:
+
+- System prompts are consolidated with the default assistant prompt; existing
+  system messages are preserved.
+- Token counts come from the active llama-server's `/apply-template` and
+  `/tokenize` endpoints.
+- The input budget is `context_size - max_tokens - 128` (safety margin). If the
+  conversation exceeds it, the oldest user/assistant turns are removed first,
+  always keeping the latest turn and any system messages.
+- When trimming occurs (and this is not a regeneration), the removed
+  user/assistant messages are summarized by the local chat model and stored in
+  the `conversation_memory` table keyed by conversation. The cached summary is
+  reused while its source fingerprint is unchanged; it is injected into the
+  prompt as reference information, not instructions.
+- Memory summarization is best-effort: if the transcript is too large for the
+  summary request or the summarization call fails, generation continues with
+  the trimmed history instead of failing the chat request.
+- With an externally supervised `llama-server` (no managed model context
+  known), the backend sends the supplied messages unchanged.
+- Deleting a conversation deletes its memory row; clearing chat history clears
+  all conversation memory as well.
+
+The workspace also supports optional RAG context per turn via the documents
+toggle. RAG context is added only to the outgoing prompt; conversation memory
+and persisted messages stay independent of retrieved document text.
+
 ## Conversations and Settings
 
 Conversations and messages are persisted in SQLite. The workspace creates a
@@ -173,11 +305,16 @@ reload and are applied to the next request:
 - maximum tokens (`256–8192`, aligned with the backend `MAX_CHAT_TOKENS`)
 - streaming on/off (selects `/api/chat/stream` or `/api/chat`)
 - default model
+- document context toggle in the Workspace ("Answer from my documents", which
+  selects `/api/rag/chat` or `/api/rag/chat/stream`; persisted as `useDocuments`)
 
 The Settings page also exposes maintenance actions. Only capabilities the
-backend reports as supported are enabled: **Clear chat history** is implemented,
-while **Clear indexed documents** and **Clear local cache** are disabled with the
-backend's reason until those features exist.
+backend reports as supported are enabled: **Clear chat history** deletes all
+conversations/messages/memory via `DELETE /api/chat/conversations`, and
+**Clear indexed documents** deletes all documents, chunks, vectors, and stored
+originals via `DELETE /api/documents`. **Clear local cache** remains
+capability-gated and disabled because the backend has no clearable disk cache
+(llama.cpp's prompt cache is in memory and released when a model unloads).
 
 ## API Endpoints
 
@@ -207,6 +344,19 @@ backend's reason until those features exist.
 | `POST` | `/api/chat/conversations/{id}/messages` | Append a message |
 | `GET` | `/api/chat/conversations/{id}/messages` | List a conversation's messages |
 | `GET` | `/api/system/capabilities` | Supported maintenance actions |
+| `GET` | `/api/documents` | List documents with indexing status |
+| `POST` | `/api/documents` | Upload a file (multipart `file`); indexes in background |
+| `GET` | `/api/documents/{id}` | Document details + chunk preview |
+| `PATCH` | `/api/documents/{id}` | Enable/disable document as chat context |
+| `POST` | `/api/documents/{id}/reindex` | Re-chunk and re-embed the stored original |
+| `DELETE` | `/api/documents/{id}` | Delete document, chunks, vectors, and stored file |
+| `DELETE` | `/api/documents` | Delete every document, chunk, and vector |
+| `POST` | `/api/documents/search` | Retrieval-only search (no chat model needed) |
+| `GET` | `/api/rag/embedding` | Embedding config, runtime state, and warnings |
+| `POST` | `/api/rag/embedding/load` | Start the managed embedding server now |
+| `POST` | `/api/rag/embedding/unload` | Stop the embedding server |
+| `POST` | `/api/rag/chat` | Chat with retrieved document context; adds `sources` |
+| `POST` | `/api/rag/chat/stream` | Streaming RAG chat (SSE; first event is `sources`) |
 
 ### Chat request
 
@@ -256,17 +406,22 @@ backend's reason until those features exist.
 ## Frontend Pages
 
 - **Workspace** (`/workspace`) — Chat with a registry-backed model selector,
-  persisted settings, streaming or non-streaming responses, and per-turn
-  regeneration. The selected model is loaded automatically before the first
-  message.
+  persisted settings, streaming or non-streaming responses, per-turn
+  regeneration, optional document-context retrieval ("Answer from my
+  documents"), and citation/source display on RAG replies. The selected model
+  is loaded automatically before the first message.
 - **Conversations** (`/conversations`) — Saved conversation browser with reload,
   rename, and delete.
-- **Documents** (`/documents`) — Document knowledge base UI (mock-backed;
-  backend parsing/indexing is not implemented yet).
+- **Documents** (`/documents`) — Real backend-backed local knowledge base:
+  upload/drag-and-drop files (PDF/TXT/DOCX/MD), view indexing status and
+  embedding configuration warnings, open a document to preview chunks, toggle
+  "Use as context", re-index, delete individual documents, and handle
+  processing/error/stale states.
 - **Models** (`/models`) — Download, register, load, unload, and delete GGUF models.
 - **System** (`/system`) — Runtime and model status from the backend.
 - **Settings** (`/settings`) — Persisted inference settings, default model, and
-  capability-gated maintenance actions.
+  capability-gated maintenance actions (clear chat history, clear indexed
+  documents).
 
 ## Development
 
@@ -292,7 +447,7 @@ python3 -m uvicorn app:app --reload  # FastAPI on :8000
 
 ```bash
 make test            # Backend + frontend suites
-make test-backend    # python3 -m unittest discover -s api/tests -v
+make test-backend    # test discovery check + unittest suite
 make test-frontend   # cd web && npm test
 ```
 
@@ -303,9 +458,10 @@ Other useful targets: `make typecheck`, `make lint`, `make build`.
 `.github/workflows/ci.yml` runs two jobs on push, pull request, and manual
 dispatch:
 
-- **Backend** — installs `api/requirements.txt` and runs the unittest suite. The
-  test bootstrap disables `llama-server`, so CI needs no model or inference
-  service.
+- **Backend** — installs `api/requirements.txt`, verifies every `test_*.py` file
+  has discoverable unittest tests (`api/tests/check_test_discovery.py`), and
+  runs the unittest suite. The test bootstrap disables `llama-server`, so CI
+  needs no model or inference service.
 - **Frontend** — `npm ci --legacy-peer-deps`, then type check, lint, Vitest, and
   the production build.
 
@@ -325,6 +481,13 @@ Common issues:
 6. **Path rejected** — model paths must resolve inside `MODELS_DIR`.
 7. **`npm install` peer dependency error** — use
    `npm install --legacy-peer-deps` (see Installation).
+8. **Documents cannot be indexed / no embedding model configured** — put a GGUF
+   embedding model in `api/models/` and set `EMBEDDING_MODEL_FILE` in
+   `api/.env`, or set `EMBEDDING_BASE_URL`; check `GET /api/rag/embedding` for
+   warnings and server state.
+9. **RAG returns no excerpts** — tune `RAG_MIN_SCORE` using
+   `POST /api/documents/search`, confirm documents are `INDEXED` and enabled,
+   and re-index documents marked `stale` after changing embedding models.
 
 ## License
 

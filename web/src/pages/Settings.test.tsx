@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   clearAllConversations,
+  clearAllDocuments,
   getCapabilities,
   listModels,
 } from '@/lib/api'
@@ -14,6 +15,7 @@ vi.mock('@/lib/api', () => ({
   listModels: vi.fn(),
   getCapabilities: vi.fn(),
   clearAllConversations: vi.fn(),
+  clearAllDocuments: vi.fn(),
 }))
 
 const MODEL: RegisteredModel = {
@@ -35,9 +37,9 @@ const CAPABILITIES: SystemCapabilities = {
     reason: null,
   },
   clear_documents: {
-    supported: false,
-    endpoint: null,
-    reason: 'Document indexing is not implemented in this build.',
+    supported: true,
+    endpoint: 'DELETE /api/documents',
+    reason: null,
   },
   clear_cache: {
     supported: false,
@@ -60,6 +62,10 @@ beforeEach(() => {
   vi.mocked(clearAllConversations).mockResolvedValue({
     success: true,
     deleted: 3,
+  })
+  vi.mocked(clearAllDocuments).mockResolvedValue({
+    success: true,
+    deleted: 2,
   })
 })
 
@@ -130,8 +136,47 @@ describe('Settings page', () => {
     expect(
       screen.getByRole('button', { name: /CLEAR LOCAL CACHE/ }),
     ).toBeDisabled()
-    expect(
-      screen.getByRole('button', { name: /CLEAR INDEXED DOCUMENTS/ }),
-    ).toBeDisabled()
+  })
+
+  it('clears indexed documents when the backend advertises the capability', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+
+    render(<Settings />)
+    await waitFor(() => expect(getCapabilities).toHaveBeenCalled())
+
+    const button = screen.getByRole('button', {
+      name: /CLEAR INDEXED DOCUMENTS/,
+    })
+    await waitFor(() => expect(button).toBeEnabled())
+    fireEvent.click(button)
+
+    await waitFor(() => expect(clearAllDocuments).toHaveBeenCalledTimes(1))
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'Deleted 2 documents.',
+    )
+  })
+
+  it('keeps document clearing disabled when the capability is unsupported', async () => {
+    vi.mocked(getCapabilities).mockResolvedValue({
+      ...CAPABILITIES,
+      clear_documents: {
+        supported: false,
+        endpoint: null,
+        reason: 'Document indexing is not available in this build.',
+      },
+    })
+
+    render(<Settings />)
+    await waitFor(() => expect(getCapabilities).toHaveBeenCalled())
+
+    const button = screen.getByRole('button', {
+      name: /CLEAR INDEXED DOCUMENTS/,
+    })
+    await waitFor(() =>
+      expect(button).toHaveTextContent(
+        'Document indexing is not available in this build.',
+      ),
+    )
+    expect(button).toBeDisabled()
   })
 })

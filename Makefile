@@ -26,6 +26,7 @@ frontend: ## Run the Vite dev server
 test: test-backend test-frontend ## Run the complete test suite (backend + frontend)
 
 test-backend: ## Run backend unit tests
+	$(PYTHON) api/tests/check_test_discovery.py
 	$(PYTHON) -m unittest discover -s api/tests -v
 
 test-frontend: ## Run frontend unit tests

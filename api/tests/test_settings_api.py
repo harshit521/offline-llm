@@ -11,11 +11,15 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 import support  # noqa: F401  (sets up env before app imports)
+import rag_support  # noqa: F401  (same isolated test environment)
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+import embeddings  # noqa: E402
 from app import app  # noqa: E402
 from models import Conversation, Message, get_db  # noqa: E402
+from rag_helpers import fake_embed  # noqa: E402
+from rag_support import isolate_storage  # noqa: E402
 
 
 class ChatSettingsApiTests(unittest.TestCase):
@@ -155,7 +159,44 @@ class ChatSettingsApiTests(unittest.TestCase):
         self.assertTrue(body["clear_history"]["supported"])
         self.assertFalse(body["clear_cache"]["supported"])
         self.assertTrue(body["clear_cache"]["reason"])
-        self.assertFalse(body["clear_documents"]["supported"])
+        self.assertTrue(body["clear_documents"]["supported"])
+        self.assertEqual(
+            body["clear_documents"]["endpoint"], "DELETE /api/documents"
+        )
+        self.assertIsNone(body["clear_documents"]["reason"])
+
+    def test_clearing_documents_through_the_advertised_endpoint(self) -> None:
+        capability = self.client.get("/api/system/capabilities").json()[
+            "clear_documents"
+        ]
+        self.assertTrue(capability["supported"])
+        self.assertEqual(capability["endpoint"], "DELETE /api/documents")
+
+        isolate_storage(self)
+        self.addCleanup(self.client.delete, "/api/documents")
+
+        with patch.object(embeddings, "embed", fake_embed):
+            upload = self.client.post(
+                "/api/documents",
+                files={
+                    "file": (
+                        "notes.txt",
+                        b"Local documents are searchable while offline. " * 4,
+                    )
+                },
+            )
+            self.assertEqual(upload.status_code, 202, upload.text)
+            documents = self.client.get("/api/documents").json()
+            self.assertEqual(len(documents), 1)
+            self.assertEqual(documents[0]["status"], "INDEXED", documents[0])
+
+            method, path = capability["endpoint"].split(" ", 1)
+            cleared = self.client.request(method, path)
+            self.assertEqual(cleared.status_code, 200, cleared.text)
+            self.assertEqual(
+                cleared.json(), {"success": True, "deleted": 1}
+            )
+            self.assertEqual(self.client.get("/api/documents").json(), [])
 
 
 if __name__ == "__main__":

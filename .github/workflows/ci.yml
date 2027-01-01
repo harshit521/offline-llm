@@ -27,6 +27,11 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r api/requirements.txt
 
+      - name: Verify every test file is discovered
+        # Fails if a test_*.py file has no unittest TestCase (for example, bare
+        # pytest-style functions that unittest discover would silently skip).
+        run: python api/tests/check_test_discovery.py
+
       - name: Run unit tests
         # The test bootstrap disables the llama-server binary, so no model or
         # inference service is required in CI.

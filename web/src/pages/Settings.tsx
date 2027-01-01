@@ -4,6 +4,7 @@ import { LoaderCircle, ShieldCheck, Trash2 } from 'lucide-react'
 import { PageHeader } from '@/components/ui/PageHeader'
 import {
   clearAllConversations,
+  clearAllDocuments,
   getCapabilities,
   listModels,
 } from '@/lib/api'
@@ -83,6 +84,7 @@ export default function Settings() {
     null,
   )
   const [clearing, setClearing] = useState(false)
+  const [clearingDocuments, setClearingDocuments] = useState(false)
   const [notice, setNotice] = useState<{
     kind: 'success' | 'error'
     text: string
@@ -122,6 +124,8 @@ export default function Settings() {
 
   const clearHistorySupported =
     capabilities?.clear_history.supported ?? true
+  const clearDocumentsSupported =
+    capabilities?.clear_documents.supported ?? false
 
   const clearHistory = async () => {
     if (
@@ -154,6 +158,40 @@ export default function Settings() {
       })
     } finally {
       setClearing(false)
+    }
+  }
+
+  const clearDocuments = async () => {
+    if (
+      !window.confirm(
+        'Delete every uploaded document and its indexed vectors? This cannot be undone.',
+      )
+    ) {
+      return
+    }
+
+    setClearingDocuments(true)
+    setNotice(null)
+
+    try {
+      const result = await clearAllDocuments()
+      setNotice({
+        kind: 'success',
+        text:
+          result.deleted === 1
+            ? 'Deleted 1 document.'
+            : `Deleted ${result.deleted} documents.`,
+      })
+    } catch (error) {
+      setNotice({
+        kind: 'error',
+        text:
+          error instanceof Error
+            ? error.message
+            : 'Could not clear the indexed documents.',
+      })
+    } finally {
+      setClearingDocuments(false)
     }
   }
 
@@ -338,10 +376,14 @@ export default function Settings() {
           <StorageAction
             label="CLEAR INDEXED DOCUMENTS"
             description={
-              capabilities?.clear_documents.reason ??
-              'Document indexing is not available in this build.'
+              clearDocumentsSupported
+                ? 'Delete every uploaded document, its chunks, and its vectors.'
+                : (capabilities?.clear_documents.reason ??
+                  'Document indexing is not available in this build.')
             }
-            disabled={!capabilities?.clear_documents.supported}
+            disabled={!clearDocumentsSupported}
+            busy={clearingDocuments}
+            onClick={() => void clearDocuments()}
           />
 
           <StorageAction

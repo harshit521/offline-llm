@@ -22,9 +22,9 @@ async def capabilities():
             "reason": None,
         },
         "clear_documents": {
-            "supported": False,
-            "endpoint": None,
-            "reason": "Document indexing is not implemented in this build.",
+            "supported": True,
+            "endpoint": "DELETE /api/documents",
+            "reason": None,
         },
         "clear_cache": {
             "supported": False,
