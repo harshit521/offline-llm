@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   FilePlus2,
   Trash2,
@@ -9,11 +9,13 @@ import {
 } from 'lucide-react'
 
 import {
+  clearAllDocuments,
   deleteDocument,
   getDocument,
   getEmbeddingStatus,
   listDocuments,
   reindexDocument,
+  reindexStaleDocuments,
   setDocumentEnabled,
   uploadDocument,
 } from '@/lib/api'
@@ -48,15 +50,23 @@ export default function Documents() {
   const [loaded, setLoaded] = useState(false)
   const [embedding, setEmbedding] = useState<EmbeddingStatus | null>(null)
   const [uploading, setUploading] = useState(false)
-  const [notice, setNotice] = useState<string | null>(null)
+  const [bulkBusy, setBulkBusy] = useState(false)
+  const [notice, setNotice] = useState<{
+    kind: 'success' | 'error'
+    text: string
+  } | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [detail, setDetail] = useState<DocumentDetail | null>(null)
+  const openedFromUrl = useRef(false)
 
   const refresh = useCallback(async () => {
     try {
       setDocs(await listDocuments())
     } catch (error) {
-      setNotice(messageOf(error, 'Could not load documents.'))
+      setNotice({
+        kind: 'error',
+        text: messageOf(error, 'Could not load documents.'),
+      })
     } finally {
       setLoaded(true)
     }
@@ -68,6 +78,20 @@ export default function Documents() {
       .then(setEmbedding)
       .catch(() => undefined)
   }, [refresh])
+
+  // Citation links from the chat workspace open a document in its preview.
+  useEffect(() => {
+    if (!loaded || openedFromUrl.current) return
+    const openId = new URLSearchParams(window.location.search).get('open')
+    if (!openId) {
+      openedFromUrl.current = true
+      return
+    }
+    if (docs.some((doc) => doc.id === openId)) {
+      openedFromUrl.current = true
+      setSelectedId(openId)
+    }
+  }, [loaded, docs])
 
   // Poll while anything is still being indexed.
   const processing = docs.some((doc) => doc.status === 'PROCESSING')
@@ -109,7 +133,9 @@ export default function Documents() {
     }
 
     setUploading(false)
-    if (failures.length > 0) setNotice(failures.join(' · '))
+    if (failures.length > 0) {
+      setNotice({ kind: 'error', text: failures.join(' · ') })
+    }
     await refresh()
   }
 
@@ -129,9 +155,70 @@ export default function Documents() {
     try {
       await action()
     } catch (error) {
-      setNotice(messageOf(error, fallback))
+      setNotice({ kind: 'error', text: messageOf(error, fallback) })
     }
     await refresh()
+  }
+
+  const staleCount = docs.filter((doc) => doc.stale).length
+
+  const reindexStale = async () => {
+    setBulkBusy(true)
+    setNotice(null)
+    try {
+      const result = await reindexStaleDocuments()
+      const skipped =
+        result.skipped.length > 0
+          ? ` ${result.skipped.length} skipped because the original file is missing.`
+          : ''
+      setNotice({
+        kind: 'success',
+        text:
+          result.reindexed === 1
+            ? `Re-indexing 1 stale document.${skipped}`
+            : `Re-indexing ${result.reindexed} stale documents.${skipped}`,
+      })
+    } catch (error) {
+      setNotice({
+        kind: 'error',
+        text: messageOf(error, 'Could not re-index stale documents.'),
+      })
+    } finally {
+      setBulkBusy(false)
+      await refresh()
+    }
+  }
+
+  const clearAll = async () => {
+    if (
+      !window.confirm(
+        `Delete all ${docs.length} documents, their stored originals, and their indexed vectors? This cannot be undone.`,
+      )
+    ) {
+      return
+    }
+    setBulkBusy(true)
+    setNotice(null)
+    try {
+      const result = await clearAllDocuments()
+      setSelectedId(null)
+      setDetail(null)
+      setNotice({
+        kind: 'success',
+        text:
+          result.deleted === 1
+            ? 'Deleted 1 document.'
+            : `Deleted ${result.deleted} documents.`,
+      })
+    } catch (error) {
+      setNotice({
+        kind: 'error',
+        text: messageOf(error, 'Could not clear documents.'),
+      })
+    } finally {
+      setBulkBusy(false)
+      await refresh()
+    }
   }
 
   const remove = (doc: DocumentRecord) => {
@@ -182,6 +269,30 @@ export default function Documents() {
       />
 
       <div className="px-7 py-8 lg:px-10">
+        {embedding && (
+          <div
+            aria-label="Embedding status"
+            className="mb-5 border rule bg-[var(--surface)] px-5 py-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="editorial-label">Embedding model</span>
+              <span
+                className={`mono text-[10px] ${
+                  embedding.configured
+                    ? 'text-[var(--success)]'
+                    : 'text-[var(--warning)]'
+                }`}
+              >
+                {embedding.configured ? 'CONFIGURED' : 'NOT CONFIGURED'} ·{' '}
+                {embedding.status.toUpperCase()}
+              </span>
+            </div>
+            <div className="mt-2 mono text-xs">
+              {embedding.configured_model ?? embedding.model ?? 'None'}
+            </div>
+          </div>
+        )}
+
         {embedding && !embedding.configured && (
           <p
             role="alert"
@@ -190,6 +301,15 @@ export default function Documents() {
             No embedding model is configured, so documents cannot be indexed
             yet. Put a GGUF embedding model in the models folder and set
             EMBEDDING_MODEL_FILE in api/.env.
+          </p>
+        )}
+
+        {embedding?.error && (
+          <p
+            role="alert"
+            className="mb-5 border rule bg-[var(--surface)] px-5 py-4 text-xs text-[var(--error)]"
+          >
+            Embedding server error: {embedding.error}
           </p>
         )}
 
@@ -232,9 +352,47 @@ export default function Documents() {
         </label>
 
         {notice && (
-          <p role="status" className="mt-4 text-xs text-[var(--error)]">
-            {notice}
+          <p
+            role="status"
+            className={`mt-4 text-xs ${
+              notice.kind === 'success'
+                ? 'text-[var(--success)]'
+                : 'text-[var(--error)]'
+            }`}
+          >
+            {notice.text}
           </p>
+        )}
+
+        {docs.length > 0 && (
+          <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
+            <div className="mono text-[10px] text-[var(--muted)]">
+              {docs.length} DOCUMENTS
+              {staleCount > 0 ? ` · ${staleCount} STALE` : ''}
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {staleCount > 0 && (
+                <button
+                  onClick={() => void reindexStale()}
+                  disabled={bulkBusy}
+                  className="flex items-center gap-2 border rule px-3 py-2 text-[10px] uppercase tracking-wider hover:bg-[var(--surface)] disabled:opacity-40"
+                >
+                  <RotateCcw size={13} />
+                  Re-index stale ({staleCount})
+                </button>
+              )}
+
+              <button
+                onClick={() => void clearAll()}
+                disabled={bulkBusy}
+                className="flex items-center gap-2 border rule px-3 py-2 text-[10px] uppercase tracking-wider text-[var(--error)] hover:bg-[var(--surface)] disabled:opacity-40"
+              >
+                <Trash2 size={13} />
+                Clear all documents
+              </button>
+            </div>
+          </div>
         )}
 
         {/* Documents table */}
@@ -301,7 +459,16 @@ export default function Documents() {
                         <span>{d.status === 'INDEXED' ? '●' : '○'}</span>
                       )}
 
-                      {d.stale ? 'STALE · RE-INDEX' : d.status}
+                      {d.stale
+                        ? 'STALE · RE-INDEX'
+                        : d.status === 'PROCESSING' && d.progress
+                          ? `PROCESSING · ${d.progress.stage.toUpperCase()}${
+                              d.progress.total != null &&
+                              d.progress.current != null
+                                ? ` ${d.progress.current}/${d.progress.total}`
+                                : ''
+                            }`
+                          : d.status}
                     </span>
 
                     {d.status === 'ERROR' && d.error && (
@@ -445,7 +612,12 @@ export default function Documents() {
                 {selected.status === 'ERROR' ? (
                   <p className="text-[var(--error)]">{selected.error}</p>
                 ) : selected.status === 'PROCESSING' ? (
-                  <p className="text-[var(--muted)]">Indexing…</p>
+                  <p className="text-[var(--muted)]">
+                    Indexing
+                    {selected.progress
+                      ? ` · ${selected.progress.stage}`
+                      : '…'}
+                  </p>
                 ) : detail && detail.id === selected.id ? (
                   <ol className="space-y-4">
                     {detail.chunk_preview.map((chunk) => (

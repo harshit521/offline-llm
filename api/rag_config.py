@@ -14,6 +14,7 @@ from pathlib import Path
 
 import config  # noqa: F401  (loads api/.env before we read the environment)
 
+_POSIX = os.name == "posix"
 BASE_DIR = config.BASE_DIR
 
 
@@ -102,13 +103,19 @@ if EMBEDDING_BATCH_SIZE < 1:
 # --- Chunking and retrieval --------------------------------------------------
 
 # Chunk size and overlap are in characters (about 4 characters per token).
-CHUNK_SIZE = _int("CHUNK_SIZE", 800)
-CHUNK_OVERLAP = _int("CHUNK_OVERLAP", 120)
+# 700 characters (~175 tokens) fits comfortably inside the 512-token embedding
+# window while keeping each retrieved excerpt specific; 100 characters (~14%)
+# overlap preserves sentences that cross a boundary.
+CHUNK_SIZE = _int("CHUNK_SIZE", 700)
+CHUNK_OVERLAP = _int("CHUNK_OVERLAP", 100)
 if CHUNK_OVERLAP >= CHUNK_SIZE:
     raise ValueError("CHUNK_OVERLAP must be smaller than CHUNK_SIZE")
 
-RAG_TOP_K = _int("RAG_TOP_K", 4)
-RAG_MIN_SCORE = _float("RAG_MIN_SCORE", 0.25)  # cosine similarity floor
+# Five excerpts use at most ~3,500 characters, leaving room for source labels
+# and the system instructions inside RAG_MAX_CONTEXT_CHARS. 0.3 filters weak
+# bag-of-words coincidences while keeping paraphrased matches.
+RAG_TOP_K = _int("RAG_TOP_K", 5)
+RAG_MIN_SCORE = _float("RAG_MIN_SCORE", 0.3)  # cosine similarity floor
 RAG_MAX_CONTEXT_CHARS = _int("RAG_MAX_CONTEXT_CHARS", 4000)
 
 # "sqlite" (numpy cosine search over SQLite rows) or "chroma".
@@ -118,16 +125,28 @@ if VECTOR_BACKEND not in {"sqlite", "chroma"}:
 
 
 def ensure_private_dir(path: Path) -> Path:
-    """Create ``path`` and keep its contents out of git.
+    """Create ``path`` with owner-only permissions and keep it out of git.
 
     A ``.gitignore`` containing ``*`` is written inside the directory, so
     uploaded documents and vectors are never committed by accident and the
-    project's own ``.gitignore`` does not need to change.
+    project's own ``.gitignore`` does not need to change. On POSIX the directory
+    is tightened to 0700 and the marker file to 0600, so other local users
+    cannot read indexed documents or their embeddings.
     """
     path.mkdir(parents=True, exist_ok=True)
+    if _POSIX:
+        try:
+            path.chmod(0o700)
+        except OSError:
+            pass
     marker = path / ".gitignore"
     if not marker.exists():
         marker.write_text("*\n")
+    if _POSIX:
+        try:
+            marker.chmod(0o600)
+        except OSError:
+            pass
     return path
 
 

@@ -7,8 +7,12 @@ document is already INDEXED (or ERROR) once the upload call finishes.
 from __future__ import annotations
 
 import json
+import os
+import stat
 import unittest
 from unittest.mock import AsyncMock, patch
+
+from fastapi import HTTPException
 
 import rag_support  # noqa: F401  (sets up env before app imports)
 
@@ -58,6 +62,7 @@ class _Base(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.assertEqual(self.client.delete("/api/documents").status_code, 200)
+        self.addCleanup(self.client.delete, "/api/documents")
 
 
 class DocumentsApiTests(_Base):
@@ -73,6 +78,10 @@ class DocumentsApiTests(_Base):
         self.assertGreaterEqual(doc["chunks"], 1)
         self.assertTrue(doc["enabled"])
         self.assertFalse(doc["stale"])
+        self.assertIsNone(doc["progress"])
+
+        payload = response.json()
+        self.assertEqual(payload["progress"]["stage"], "queued")
 
     def test_upload_pdf_keeps_page_numbers(self) -> None:
         pdf = make_pdf(["Page one is about photosynthesis", "Page two is about engines"])
@@ -117,6 +126,28 @@ class DocumentsApiTests(_Base):
     def test_storage_is_kept_out_of_git_automatically(self) -> None:
         _upload(self.client, "plants.txt", PLANTS.encode())
         self.assertEqual((rag_config.DOCUMENTS_DIR / ".gitignore").read_text(), "*\n")
+
+    @unittest.skipUnless(os.name == "posix", "POSIX permissions only")
+    def test_storage_directories_and_files_are_owner_only(self) -> None:
+        _upload(self.client, "plants.txt", PLANTS.encode())
+        db = get_db()
+        try:
+            stored = db.query(RagDocument).one().stored_name
+        finally:
+            db.close()
+        directory_mode = stat.S_IMODE(rag_config.DOCUMENTS_DIR.stat().st_mode)
+        file_mode = stat.S_IMODE(
+            (rag_config.DOCUMENTS_DIR / stored).stat().st_mode
+        )
+        self.assertEqual(directory_mode, 0o700)
+        self.assertEqual(file_mode, 0o600)
+
+    def test_reindex_reports_queued_progress(self) -> None:
+        doc_id = _upload(self.client, "plants.txt", PLANTS.encode()).json()["id"]
+        payload = self.client.post(f"/api/documents/{doc_id}/reindex").json()
+        self.assertEqual(payload["status"], "PROCESSING")
+        self.assertEqual(payload["progress"]["stage"], "queued")
+        self.assertIsNone(self.client.get("/api/documents").json()[0]["progress"])
 
     def test_unreadable_file_ends_in_error_status(self) -> None:
         _upload(self.client, "blank.txt", b"   \n  ")
@@ -231,6 +262,45 @@ class DocumentsApiTests(_Base):
                 "/api/documents/search", json={"query": "chlorophyll"}
             ).json()["results"]
             self.assertEqual(results, [])
+
+    def test_stale_documents_are_reindexed_in_bulk(self) -> None:
+        with patch.object(embeddings, "model_name", return_value="model-a"):
+            _upload(self.client, "plants.txt", PLANTS.encode())
+            _upload(self.client, "cars.txt", CARS.encode())
+
+        with patch.object(embeddings, "model_name", return_value="model-b"):
+            stale = self.client.get("/api/documents").json()
+            self.assertTrue(all(doc["stale"] for doc in stale))
+
+            response = self.client.post("/api/documents/reindex-stale")
+            self.assertEqual(response.status_code, 202, response.text)
+            body = response.json()
+            self.assertEqual(body["reindexed"], 2)
+            self.assertEqual(body["skipped"], [])
+            self.assertEqual(len(body["document_ids"]), 2)
+
+            documents = self.client.get("/api/documents").json()
+            self.assertTrue(all(doc["status"] == "INDEXED" for doc in documents))
+            self.assertTrue(all(not doc["stale"] for doc in documents))
+            self.assertTrue(all(doc["embedding"] == "model-b" for doc in documents))
+
+    def test_reindex_stale_skips_documents_with_missing_originals(self) -> None:
+        with patch.object(embeddings, "model_name", return_value="model-a"):
+            doc_id = _upload(self.client, "plants.txt", PLANTS.encode()).json()["id"]
+        db = get_db()
+        try:
+            stored = db.query(RagDocument).one().stored_name
+        finally:
+            db.close()
+        (rag_config.DOCUMENTS_DIR / stored).unlink()
+
+        with patch.object(embeddings, "model_name", return_value="model-b"):
+            body = self.client.post("/api/documents/reindex-stale").json()
+            self.assertEqual(body["reindexed"], 0)
+            self.assertEqual(body["skipped"], [doc_id])
+            doc = self.client.get("/api/documents").json()[0]
+            self.assertEqual(doc["status"], "ERROR")
+            self.assertIn("missing from disk", doc["error"])
 
     def test_search_without_embedding_model_is_503(self) -> None:
         _upload(self.client, "plants.txt", PLANTS.encode())
@@ -482,6 +552,28 @@ class RagChatTests(_Base):
         finally:
             db.close()
 
+    def test_busy_generation_rejects_rag_requests_before_retrieval(self) -> None:
+        busy = AsyncMock(
+            side_effect=HTTPException(
+                status_code=409,
+                detail="Model is busy. Please try again shortly.",
+                headers={"Retry-After": "1"},
+            )
+        )
+        embed = AsyncMock(side_effect=AssertionError("retrieval must not run"))
+        payload = {
+            "messages": [{"role": "user", "content": "How does chlorophyll work?"}]
+        }
+        for path in ("/api/rag/chat", "/api/rag/chat/stream"):
+            with (
+                patch("routes.rag.acquire_generation", new=busy),
+                patch.object(embeddings, "embed", embed),
+            ):
+                response = self.client.post(path, json=payload)
+            self.assertEqual(response.status_code, 409, path)
+            self.assertEqual(response.headers.get("Retry-After"), "1")
+        embed.assert_not_called()
+
     def test_streaming_sends_sources_first_and_persists_the_answer(self) -> None:
         seen: dict = {}
 
@@ -524,6 +616,82 @@ class RagChatTests(_Base):
             )
         events = [l[5:].strip() for l in response.text.splitlines() if l.startswith("data:")]
         self.assertEqual(json.loads(events[0]), {"content": "Hi"})
+
+
+GARDEN = (
+    "Tomatoes need full sun and regular watering. Add compost before planting "
+    "and stake tall tomato varieties for support. Water tomato plants deeply at "
+    "the base each morning."
+)
+KUBERNETES = (
+    "A Kubernetes Deployment manages replicas of pods. Use kubectl rollout "
+    "restart deployment api to restart all pods after changing configuration."
+)
+POSTGRES = (
+    "PostgreSQL stores rows in relational tables and uses btree indexes to speed "
+    "up select queries. VACUUM reclaims disk storage from deleted tuples."
+)
+
+
+class RetrievalQualityTests(unittest.TestCase):
+    """Representative retrieval test against the real default thresholds."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        init_db()
+        cls.client = TestClient(app)
+
+    def setUp(self) -> None:
+        isolate_storage(self)
+        self.client.delete("/api/documents")
+        patcher = patch.object(embeddings, "embed", fake_embed)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self.client.delete, "/api/documents")
+        for name, text in (
+            ("garden.txt", GARDEN),
+            ("kubernetes.md", KUBERNETES),
+            ("postgres.md", POSTGRES),
+        ):
+            response = _upload(self.client, name, text.encode())
+            self.assertEqual(response.status_code, 202, response.text)
+
+    def _search(self, query: str):
+        response = self.client.post("/api/documents/search", json={"query": query})
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()["results"]
+
+    def test_default_settings_rank_the_right_document_and_filter_noise(self) -> None:
+        garden = self._search("tomatoes watering compost stake tomato plants")
+        self.assertEqual(garden[0]["document_name"], "garden.txt")
+        self.assertTrue(
+            all(r["score"] >= rag_config.RAG_MIN_SCORE for r in garden)
+        )
+        self.assertEqual({r["document_name"] for r in garden}, {"garden.txt"})
+
+        kubernetes = self._search("kubernetes deployment restart kubectl rollout pods")
+        self.assertEqual(kubernetes[0]["document_name"], "kubernetes.md")
+        self.assertEqual(
+            {r["document_name"] for r in kubernetes}, {"kubernetes.md"}
+        )
+
+        postgres = self._search("postgresql indexes vacuum select queries storage")
+        self.assertEqual(postgres[0]["document_name"], "postgres.md")
+        self.assertEqual({r["document_name"] for r in postgres}, {"postgres.md"})
+
+        self.assertEqual(self._search("how to bake sourdough bread at home"), [])
+
+    def test_default_retrieval_budget_and_chunk_window_are_consistent(self) -> None:
+        self.assertEqual(rag_config.CHUNK_SIZE, 700)
+        self.assertEqual(rag_config.CHUNK_OVERLAP, 100)
+        self.assertEqual(rag_config.RAG_TOP_K, 5)
+        self.assertEqual(rag_config.RAG_MIN_SCORE, 0.3)
+        self.assertEqual(rag_config.chunk_budget_warnings(), [])
+        self.assertLessEqual(
+            rag_config.RAG_TOP_K * rag_config.CHUNK_SIZE
+            + len(rag._INSTRUCTIONS),
+            rag_config.RAG_MAX_CONTEXT_CHARS,
+        )
 
 
 if __name__ == "__main__":

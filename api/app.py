@@ -1,11 +1,13 @@
 import logging
+import time
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 import config
 import rag_config
+import telemetry
 from documents import prepare as prepare_documents
 from downloads import download_manager
 from embedding_server import embedding_server
@@ -39,6 +41,26 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Offline LLM API", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def record_request_telemetry(request: Request, call_next):
+    started = time.perf_counter()
+    telemetry.request_started()
+    status = 500
+    try:
+        response = await call_next(request)
+        status = response.status_code
+        return response
+    finally:
+        telemetry.record_request(
+            request.method,
+            request.url.path,
+            status,
+            time.perf_counter() - started,
+        )
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[

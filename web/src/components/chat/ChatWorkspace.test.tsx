@@ -180,6 +180,9 @@ describe('ChatWorkspace document retrieval', () => {
 
     expect(await screen.findByText(/Grounded reply/)).toBeInTheDocument()
     expect(await screen.findByText('[1] plants.pdf · p.3')).toBeInTheDocument()
+    expect(
+      screen.getByRole('link', { name: '[1] plants.pdf · p.3' }),
+    ).toHaveAttribute('href', '/documents?open=doc-1')
   })
 
   it('restores persisted sources when reloading a saved conversation', async () => {

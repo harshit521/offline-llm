@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { sendChat, sendChatStream, uploadDocument } from './api'
+import {
+  getSystemStatus,
+  reindexStaleDocuments,
+  sendChat,
+  sendChatStream,
+  uploadDocument,
+} from './api'
 
 function sseResponse(frames: string[]): Response {
   const encoder = new TextEncoder()
@@ -111,6 +117,48 @@ describe('sendChat endpoint selection', () => {
     await sendChat(message, { use_documents: true, top_k: 3 })
     expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/api\/rag\/chat$/)
     expect(JSON.parse(fetchMock.mock.calls[0][1].body as string).top_k).toBe(3)
+  })
+})
+
+describe('system and stale document endpoints', () => {
+  it('loads real system status', async () => {
+    const payload = { status: 'ok', service: 'offline-llm-api' }
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await getSystemStatus()
+
+    expect(result).toEqual(payload)
+    expect(String(fetchMock.mock.calls[0][0])).toContain('/api/system/status')
+  })
+
+  it('posts the bulk stale re-index request', async () => {
+    const payload = {
+      success: true,
+      reindexed: 2,
+      document_ids: ['a', 'b'],
+      skipped: [],
+    }
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify(payload), {
+        status: 202,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await reindexStaleDocuments()
+
+    expect(result).toEqual(payload)
+    expect(String(fetchMock.mock.calls[0][0])).toContain(
+      '/api/documents/reindex-stale',
+    )
+    expect(fetchMock.mock.calls[0][1].method).toBe('POST')
   })
 })
 

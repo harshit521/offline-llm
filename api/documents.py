@@ -15,9 +15,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import os
 import re
 import uuid
 from pathlib import Path
+from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -36,6 +38,26 @@ logger = logging.getLogger("offline_llm.documents")
 PROCESSING = "PROCESSING"
 INDEXED = "INDEXED"
 ERROR = "ERROR"
+
+_POSIX = os.name == "posix"
+
+# In-memory stage for documents that are being indexed right now. This is not
+# persisted: after a restart recover_interrupted() marks them ERROR, so there is
+# never an old progress entry to confuse the UI.
+_activity: dict[str, dict[str, Any]] = {}
+
+
+def _set_activity(
+    document_id: str,
+    stage: str,
+    current: int | None = None,
+    total: int | None = None,
+) -> None:
+    _activity[document_id] = {"stage": stage, "current": current, "total": total}
+
+
+def _clear_activity(document_id: str) -> None:
+    _activity.pop(document_id, None)
 
 
 class DocumentError(Exception):
@@ -99,8 +121,46 @@ def serialize_document(document: RagDocument) -> dict:
             document.status == INDEXED and document.embedding_model != current
         ),
         "enabled": bool(document.enabled),
+        # Current stage while PROCESSING (extracting / chunking / embedding /
+        # storing); null when the document is not being indexed.
+        "progress": (
+            _activity.get(document.id)
+            if document.status == PROCESSING
+            else None
+        ),
         "created_at": document.created_at.isoformat() if document.created_at else None,
         "updated_at": document.updated_at.isoformat() if document.updated_at else None,
+    }
+
+
+def _restrict_file(path: Path) -> None:
+    """Keep stored originals readable only by their owner on POSIX."""
+    if not _POSIX:
+        return
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
+
+
+def stats(db: Session) -> dict[str, Any]:
+    """Aggregate real document/index counts for the system status page."""
+    current = embeddings.model_name()
+    documents = db.query(RagDocument).all()
+    return {
+        "total": len(documents),
+        "indexed": sum(1 for d in documents if d.status == INDEXED),
+        "processing": sum(1 for d in documents if d.status == PROCESSING),
+        "errors": sum(1 for d in documents if d.status == ERROR),
+        "stale": sum(
+            1
+            for d in documents
+            if d.status == INDEXED and d.embedding_model != current
+        ),
+        "enabled": sum(1 for d in documents if d.enabled),
+        "chunks": sum(int(d.chunk_count or 0) for d in documents),
+        "bytes": sum(int(d.size or 0) for d in documents),
+        "embedding_model": current,
     }
 
 
@@ -129,7 +189,9 @@ def create_document(db: Session, filename: str | None, data: bytes) -> RagDocume
     document_id = str(uuid.uuid4())
     stored_name = f"{document_id}{ext}"
     rag_config.ensure_private_dir(rag_config.DOCUMENTS_DIR)
-    (rag_config.DOCUMENTS_DIR / stored_name).write_bytes(data)
+    stored_path = rag_config.DOCUMENTS_DIR / stored_name
+    stored_path.write_bytes(data)
+    _restrict_file(stored_path)
 
     document = RagDocument(
         id=document_id,
@@ -147,6 +209,7 @@ def create_document(db: Session, filename: str | None, data: bytes) -> RagDocume
         db.rollback()
         (rag_config.DOCUMENTS_DIR / stored_name).unlink(missing_ok=True)
         raise
+    _set_activity(document_id, "queued")
     db.refresh(document)
     return document
 
@@ -180,6 +243,7 @@ def _wipe_index(db: Session, document_id: str) -> None:
 
 async def ingest_document(document_id: str) -> None:
     """Extract, chunk, embed and store one document. Never raises."""
+    _set_activity(document_id, "extracting")
     try:
         db = get_db()
         try:
@@ -191,13 +255,16 @@ async def ingest_document(document_id: str) -> None:
             db.close()
 
         pages = await asyncio.to_thread(extract_pages, path, ext)
+        _set_activity(document_id, "chunking", 0, len(pages))
         chunks = chunk_pages(pages)
         if not chunks:
             raise ExtractionError("The document produced no text chunks.")
+        _set_activity(document_id, "embedding", 0, len(chunks))
 
         vectors = await embeddings.embed([chunk.text for chunk in chunks])
         if len(vectors) != len(chunks):
             raise EmbeddingError("Embedding count does not match chunk count.")
+        _set_activity(document_id, "storing", len(chunks), len(chunks))
 
         db = get_db()
         try:
@@ -243,6 +310,8 @@ async def ingest_document(document_id: str) -> None:
     except Exception:  # noqa: BLE001 - background task must not leak exceptions
         logger.exception("Unexpected error while indexing %s", document_id)
         _set_status(document_id, ERROR, "Unexpected error while indexing this document.")
+    finally:
+        _clear_activity(document_id)
 
 
 def start_reindex(db: Session, document_id: str) -> RagDocument:
@@ -252,9 +321,52 @@ def start_reindex(db: Session, document_id: str) -> RagDocument:
         raise InvalidDocument("The original file is missing from disk; upload it again.")
     document.status = PROCESSING
     document.error = None
+    default_progress = {"stage": "queued", "current": None, "total": None}
+    _activity[document.id] = default_progress
     db.commit()
     db.refresh(document)
     return document
+
+
+def stale_documents(db: Session) -> list[RagDocument]:
+    """Indexed documents whose vectors came from another embedding model."""
+    current = embeddings.model_name()
+    return [
+        document
+        for document in db.query(RagDocument)
+        .filter(RagDocument.status == INDEXED)
+        .order_by(RagDocument.created_at.asc())
+        .all()
+        if document.embedding_model != current
+    ]
+
+
+def start_stale_reindex(db: Session) -> tuple[list[RagDocument], list[str]]:
+    """Mark every stale document PROCESSING; return ``(started, skipped_ids)``.
+
+    Documents whose stored original disappeared are marked ERROR instead of
+    failing the whole batch, so the rest of the knowledge base can recover.
+    """
+    started: list[RagDocument] = []
+    skipped: list[str] = []
+    for document in stale_documents(db):
+        if not _path_for(document).exists():
+            document.status = ERROR
+            document.error = (
+                "The original file is missing from disk; upload it again."
+            )
+            skipped.append(document.id)
+            continue
+        document.status = PROCESSING
+        document.error = None
+        _activity[document.id] = {"stage": "queued", "current": None, "total": None}
+        started.append(document)
+
+    if started or skipped:
+        db.commit()
+    for document in started:
+        db.refresh(document)
+    return started, skipped
 
 
 # ---------------------------------------------------------------- housekeeping
@@ -287,11 +399,13 @@ def delete_document(db: Session, document_id: str) -> None:
     db.delete(document)  # cascades to document_chunks
     db.commit()
     path.unlink(missing_ok=True)
+    _clear_activity(document_id)
 
 
 def clear_documents(db: Session) -> int:
     documents = db.query(RagDocument).all()
     paths = [_path_for(document) for document in documents]
+    document_ids = [document.id for document in documents]
     count = len(documents)
 
     get_store().clear()
@@ -301,6 +415,8 @@ def clear_documents(db: Session) -> int:
 
     for path in paths:
         path.unlink(missing_ok=True)
+    for document_id in document_ids:
+        _clear_activity(document_id)
     return count
 
 

@@ -56,6 +56,7 @@ Interactive docs: http://127.0.0.1:8000/docs
 | GET | `/api/documents/{id}` | One document plus a chunk preview |
 | PATCH | `/api/documents/{id}` | `{"enabled": bool}`: use as chat context |
 | POST | `/api/documents/{id}/reindex` | Re-chunk and re-embed the stored original |
+| POST | `/api/documents/reindex-stale` | Re-index every document from an older embedding model |
 | DELETE | `/api/documents/{id}` | Delete document, chunks, vectors and file |
 | DELETE | `/api/documents` | Delete everything |
 | POST | `/api/documents/search` | Retrieval only |
@@ -70,6 +71,15 @@ regenerate, sampling settings) plus `top_k`. They retrieve context and then hand
 the request to the existing chat handlers, so conversations behave exactly as in
 plain chat. The excerpts go into the prompt only: the database stores the user's
 own message, never the retrieved text.
+
+Documents returned while `PROCESSING` include a `progress` object
+(`{"stage": "embedding", "current": 0, "total": 12}`); stages are `queued`,
+`extracting`, `chunking`, `embedding`, and `storing`. `POST
+/api/documents/reindex-stale` re-indexes every stale document, reports
+`reindexed`/`skipped` counts, and marks a missing-original document `ERROR`
+rather than failing the whole batch. `/api/rag/chat*` returns `409` with
+`Retry-After: 1` when a generation is already running, and acquires the
+generation lock before retrieval so rejected requests do no embedding work.
 
 ## Settings (environment variables)
 
@@ -93,9 +103,9 @@ Documents and retrieval
 | --- | --- | --- |
 | `DOCUMENTS_DIR` | `api/documents` | Stored originals (git-ignored automatically) |
 | `MAX_UPLOAD_MB` | `25` | Upload size limit |
-| `CHUNK_SIZE` / `CHUNK_OVERLAP` | `800` / `120` | Characters (about 4 per token) |
-| `RAG_TOP_K` | `4` | Excerpts retrieved per question |
-| `RAG_MIN_SCORE` | `0.25` | Cosine similarity floor; see the note below |
+| `CHUNK_SIZE` / `CHUNK_OVERLAP` | `700` / `100` | Characters (about 4 per token) |
+| `RAG_TOP_K` | `5` | Excerpts retrieved per question |
+| `RAG_MIN_SCORE` | `0.3` | Cosine similarity floor; see the note below |
 | `RAG_MAX_CONTEXT_CHARS` | `4000` | Cap on the excerpts added to the prompt |
 | `VECTOR_BACKEND` | `sqlite` | `sqlite` (numpy search) or `chroma` |
 | `VECTOR_DB_DIR` | `api/vectordb` | Chroma data (git-ignored automatically) |
@@ -113,13 +123,21 @@ For Chroma: `pip install -r requirements-chroma.txt` and `VECTOR_BACKEND=chroma`
   warning when it is not.
 - **Changing the embedding model makes existing documents stale.** They show
   `stale: true` and are skipped by search until re-indexed.
-- **Scanned PDFs** have no text layer and end in `ERROR`. OCR is not supported.
+- **Scanned PDFs** have no text layer and end in `ERROR`. OCR is not supported;
+  reranking is also not implemented.
 - **Top-k retrieval answers specific questions.** It does not summarize a whole
   document.
 - Documents interrupted by a crash or restart are flagged `ERROR` on first use;
-  use re-index to retry.
+  use re-index to retry. Stale documents can be repaired in bulk with
+  `POST /api/documents/reindex-stale` or the Documents page control.
 - The default context window is 4096 tokens. `RAG_TOP_K` times the chunk size
-  has to leave room for the conversation and the answer.
+  has to leave room for the conversation and the answer; the defaults
+  (`700`-character chunks, top 5, 4000-character context cap) keep five
+  excerpts plus instructions inside the cap and comfortably inside the
+  512-token embedding window.
+- On POSIX the document/vector directories are created `0700` and stored
+  originals `0600`. The defaults are covered by a representative retrieval
+  quality test in `api/tests/test_rag_api.py`.
 
 ## Tests
 

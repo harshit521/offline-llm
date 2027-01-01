@@ -148,9 +148,9 @@ Document/RAG settings live in `api/rag_config.py` and are documented in depth in
 | `DOCUMENTS_DIR` | `api/documents` | Uploaded originals (git-ignored) |
 | `VECTOR_DB_DIR` | `api/vectordb` | Chroma data directory (git-ignored) |
 | `MAX_UPLOAD_MB` | `25` | Upload size limit |
-| `CHUNK_SIZE` / `CHUNK_OVERLAP` | `800` / `120` | Characters per chunk / overlap |
-| `RAG_TOP_K` | `4` | Excerpts retrieved per question |
-| `RAG_MIN_SCORE` | `0.25` | Minimum cosine similarity score |
+| `CHUNK_SIZE` / `CHUNK_OVERLAP` | `700` / `100` | Characters per chunk / overlap |
+| `RAG_TOP_K` | `5` | Excerpts retrieved per question |
+| `RAG_MIN_SCORE` | `0.3` | Minimum cosine similarity score |
 | `RAG_MAX_CONTEXT_CHARS` | `4000` | Cap on retrieved text injected into prompt |
 | `VECTOR_BACKEND` | `sqlite` | `sqlite` (numpy search) or `chroma` |
 
@@ -224,11 +224,15 @@ The document pipeline is fully local and has two stages:
 
 Document management endpoints support listing, chunk preview, enabling or
 disabling a document for context, re-indexing, deleting one document (which
-removes its stored file, chunks, and vectors), and clearing all documents.
-Changing the embedding model marks existing documents `stale`; stale
-documents are skipped by retrieval until re-indexed. Uploaded files are
-deduplicated by SHA-256. Scanned/image-only PDFs have no text layer and end in
-`ERROR` (OCR is not supported).
+removes its stored file, chunks, and vectors), clearing all documents, and
+bulk re-indexing every stale document. Indexing progress reports its current
+stage (`queued`, `extracting`, `chunking`, `embedding`, `storing`); the
+Documents page polls while work is in progress. Changing the embedding model
+marks existing documents `stale`; stale documents are skipped by retrieval
+until re-indexed. Uploaded files are deduplicated by SHA-256. On POSIX,
+document/vector directories are created `0700` and stored originals `0600`.
+Scanned/image-only PDFs have no text layer and end in `ERROR` (OCR is not
+supported; reranking is also not implemented).
 
 **Embedding model setup.** Put a GGUF embedding model in `api/models/` (for
 example `nomic-embed-text-v1.5.Q8_0.gguf`) and set in `api/.env`:
@@ -315,6 +319,11 @@ conversations/messages/memory via `DELETE /api/chat/conversations`, and
 originals via `DELETE /api/documents`. **Clear local cache** remains
 capability-gated and disabled because the backend has no clearable disk cache
 (llama.cpp's prompt cache is in memory and released when a model unloads).
+`GET /api/system/status` reports the real runtime, embedding server, vector
+backend, document/model counts, process RSS, disk usage, generation busy state,
+active retrieval settings, and per-process HTTP request telemetry (latency,
+request/chat/error counts); the System page and sidebar panel poll it instead
+of showing mock metrics.
 
 ## API Endpoints
 
@@ -344,11 +353,13 @@ capability-gated and disabled because the backend has no clearable disk cache
 | `POST` | `/api/chat/conversations/{id}/messages` | Append a message |
 | `GET` | `/api/chat/conversations/{id}/messages` | List a conversation's messages |
 | `GET` | `/api/system/capabilities` | Supported maintenance actions |
-| `GET` | `/api/documents` | List documents with indexing status |
+| `GET` | `/api/system/status` | Real runtime, embedding, vector, document, model, process, and telemetry status |
+| `GET` | `/api/documents` | List documents with indexing status and progress |
 | `POST` | `/api/documents` | Upload a file (multipart `file`); indexes in background |
 | `GET` | `/api/documents/{id}` | Document details + chunk preview |
 | `PATCH` | `/api/documents/{id}` | Enable/disable document as chat context |
 | `POST` | `/api/documents/{id}/reindex` | Re-chunk and re-embed the stored original |
+| `POST` | `/api/documents/reindex-stale` | Re-index every document from a previous embedding model |
 | `DELETE` | `/api/documents/{id}` | Delete document, chunks, vectors, and stored file |
 | `DELETE` | `/api/documents` | Delete every document, chunk, and vector |
 | `POST` | `/api/documents/search` | Retrieval-only search (no chat model needed) |
@@ -386,6 +397,10 @@ capability-gated and disabled because the backend has no clearable disk cache
 - `replace_assistant_index` is the 0-based ordinal of the assistant answer to
   regenerate. The backend updates that message in place; an out-of-range index
   returns `404`.
+- Only one generation runs at a time. Busy chat and RAG requests return `409`
+  with `Retry-After: 1` rather than queueing; RAG acquires the generation lock
+  before retrieval, so a busy server rejects the request without spending an
+  embedding call.
 
 ### Chat response
 
@@ -413,12 +428,14 @@ capability-gated and disabled because the backend has no clearable disk cache
 - **Conversations** (`/conversations`) — Saved conversation browser with reload,
   rename, and delete.
 - **Documents** (`/documents`) — Real backend-backed local knowledge base:
-  upload/drag-and-drop files (PDF/TXT/DOCX/MD), view indexing status and
-  embedding configuration warnings, open a document to preview chunks, toggle
-  "Use as context", re-index, delete individual documents, and handle
-  processing/error/stale states.
+  upload/drag-and-drop files (PDF/TXT/DOCX/MD), view embedding status and
+  configuration warnings, live indexing stage/progress, stale-document count
+  with bulk re-index, clear-all with confirmation, open a document to preview
+  chunks (also linked from chat citations), toggle "Use as context", re-index,
+  delete individual documents, and handle processing/error/stale states.
 - **Models** (`/models`) — Download, register, load, unload, and delete GGUF models.
-- **System** (`/system`) — Runtime and model status from the backend.
+- **System** (`/system`) — Live runtime, embedding, vector, model storage,
+  process, telemetry, and retrieval-setting status from `/api/system/status`.
 - **Settings** (`/settings`) — Persisted inference settings, default model, and
   capability-gated maintenance actions (clear chat history, clear indexed
   documents).

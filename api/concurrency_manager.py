@@ -11,7 +11,8 @@ async def acquire_generation():
     if generation_lock.locked():
         raise HTTPException(
             status_code=409,
-            detail="Model is busy. Please try again shortly."
+            detail="Model is busy. Please try again shortly.",
+            headers={"Retry-After": "1"},
         )
 
     await generation_lock.acquire()

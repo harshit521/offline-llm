@@ -609,8 +609,13 @@ export function ChatWorkspace() {
                           title={source.snippet}
                           className="mono text-[10px] text-[var(--muted)]"
                         >
-                          [{source.n}] {source.document_name}
-                          {source.page ? ` · p.${source.page}` : ''}
+                          <Link
+                            to={`/documents?open=${encodeURIComponent(source.document_id)}`}
+                            className="hover:text-[var(--text)] hover:underline"
+                          >
+                            [{source.n}] {source.document_name}
+                            {source.page ? ` · p.${source.page}` : ''}
+                          </Link>
                         </li>
                       ))}
                     </ul>

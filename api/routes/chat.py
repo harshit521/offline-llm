@@ -148,10 +148,17 @@ async def run_chat(
     request: ChatRequest,
     *,
     sources: list[dict] | None = None,
+    acquire_lock: bool = True,
 ):
-    """Run a non-streaming turn, optionally persisting RAG ``sources``."""
+    """Run a non-streaming turn, optionally persisting RAG ``sources``.
+
+    RAG callers acquire the generation lock *before* retrieval and pass
+    ``acquire_lock=False`` so a busy server rejects the request without wasting
+    an embedding request. The lock is released in ``finally`` in both modes.
+    """
     _ensure_model_ready(request.model_id)
-    await acquire_generation()
+    if acquire_lock:
+        await acquire_generation()
     try:
         conversation_id, title, replace_message_id = _open_turn(request)
 
@@ -191,7 +198,8 @@ async def run_chat(
         result["conversation_title"] = title
         return result
     finally:
-        release_generation()
+        if acquire_lock:
+            release_generation()
 
 
 @router.post("")
@@ -217,10 +225,17 @@ async def build_chat_stream_response(
     request: ChatRequest,
     *,
     sources: list[dict] | None = None,
+    acquire_lock: bool = True,
 ):
-    """Build a streaming turn response, persisting RAG ``sources`` when done."""
+    """Build a streaming turn response, persisting RAG ``sources`` when done.
+
+    With ``acquire_lock=False`` the caller already holds the generation lock
+    (RAG retrieves under the same lock); ``LockedStreamingResponse`` still
+    releases it when the stream finishes.
+    """
     _ensure_model_ready(request.model_id)
-    await acquire_generation()
+    if acquire_lock:
+        await acquire_generation()
 
     try:
         conversation_id, _, replace_message_id = _open_turn(request)
@@ -260,7 +275,8 @@ async def build_chat_stream_response(
         response.generation_stream = generator
         return response
     except BaseException:
-        release_generation()
+        if acquire_lock:
+            release_generation()
         raise
 
 

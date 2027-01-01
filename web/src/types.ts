@@ -43,8 +43,17 @@ export interface DocumentRecord {
   stale: boolean
   /** Whether the document is used as chat context. */
   enabled: boolean
+  /** Live indexing stage while PROCESSING; null otherwise. */
+  progress?: DocumentProgress | null
   created_at: string | null
   updated_at: string | null
+}
+
+/** Live stage reported while a document is being indexed. */
+export interface DocumentProgress {
+  stage: string
+  current: number | null
+  total: number | null
 }
 
 export interface DocumentChunkPreview {
@@ -133,6 +142,83 @@ export interface SystemCapabilities {
   clear_history: Capability
   clear_documents: Capability
   clear_cache: Capability
+}
+
+export interface VectorStoreStatus {
+  backend: string
+  ready: boolean
+  location: string | null
+  reason: string | null
+  vectors: number | null
+}
+
+export interface DocumentStats {
+  total: number
+  indexed: number
+  processing: number
+  errors: number
+  stale: number
+  enabled: number
+  chunks: number
+  bytes: number
+  embedding_model: string | null
+}
+
+export interface ModelStoreStatus {
+  registered: number
+  files: number
+  bytes: number
+  registered_bytes: number
+  models_dir: string
+  disk_total_bytes: number | null
+  disk_free_bytes: number | null
+  disk_used_bytes: number | null
+}
+
+export interface ProcessStatus {
+  pid: number
+  python: string
+  platform: string
+  cpu_count: number | null
+  memory_rss_bytes: number | null
+}
+
+export interface RequestTelemetry {
+  uptime_seconds: number
+  requests_total: number
+  requests_in_flight: number
+  chat_requests: number
+  client_errors: number
+  server_errors: number
+  avg_latency_ms: number | null
+  last_latency_ms: number | null
+}
+
+export interface RetrievalSettings {
+  top_k: number
+  min_score: number
+  chunk_size: number
+  chunk_overlap: number
+  max_context_chars: number
+}
+
+/** Real backend state exposed by GET /api/system/status. */
+export interface SystemStatus {
+  status: string
+  service: string
+  timestamp: string
+  runtime: RuntimeStatus
+  embedding: EmbeddingStatus
+  vector_store: VectorStoreStatus
+  documents: DocumentStats
+  models: ModelStoreStatus
+  process: ProcessStatus
+  concurrency: {
+    generation_busy: boolean
+    mode: string
+  }
+  telemetry: RequestTelemetry
+  retrieval: RetrievalSettings
 }
 
 /** A GGUF file recorded in the backend model registry. */

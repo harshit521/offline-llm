@@ -17,11 +17,13 @@ embeddings it silently downloads a default model from the internet.
 
 from __future__ import annotations
 
+import importlib.util
 import logging
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
 import numpy as np
+from sqlalchemy.exc import SQLAlchemyError
 
 import rag_config
 from models import SessionLocal
@@ -49,6 +51,8 @@ class VectorStore(Protocol):
     def delete_document(self, document_id: str) -> None: ...
 
     def clear(self) -> None: ...
+
+    def count(self) -> int: ...
 
 
 def _unit(vector: list[float] | np.ndarray) -> np.ndarray:
@@ -131,6 +135,13 @@ class SqliteVectorStore:
         finally:
             db.close()
 
+    def count(self) -> int:
+        db = SessionLocal()
+        try:
+            return int(db.query(RagVector).count())
+        finally:
+            db.close()
+
 
 class ChromaVectorStore:
     COLLECTION = "documents"
@@ -188,6 +199,9 @@ class ChromaVectorStore:
             self.COLLECTION, metadata={"hnsw:space": "cosine"}
         )
 
+    def count(self) -> int:
+        return int(self._collection.count())
+
 
 _store: VectorStore | None = None
 
@@ -204,3 +218,62 @@ def reset_store() -> None:
     """Forget the cached store (tests switch backends between cases)."""
     global _store
     _store = None
+
+
+def backend_status() -> dict[str, Any]:
+    """Report the configured vector backend and whether it is usable now."""
+    backend = rag_config.VECTOR_BACKEND
+
+    if backend == "chroma":
+        location = str(rag_config.VECTOR_DB_DIR)
+        if importlib.util.find_spec("chromadb") is None:
+            return {
+                "backend": "chroma",
+                "ready": False,
+                "location": location,
+                "reason": (
+                    "chromadb is not installed. Install requirements-chroma.txt "
+                    "or switch VECTOR_BACKEND to sqlite."
+                ),
+                "vectors": None,
+            }
+        try:
+            store = get_store()
+            return {
+                "backend": "chroma",
+                "ready": True,
+                "location": location,
+                "reason": None,
+                "vectors": store.count(),
+            }
+        except Exception as exc:  # noqa: BLE001 - status page must stay reachable
+            logger.warning("Chroma backend unavailable: %s", exc)
+            return {
+                "backend": "chroma",
+                "ready": False,
+                "location": location,
+                "reason": str(exc)[:300],
+                "vectors": None,
+            }
+
+    try:
+        db = SessionLocal()
+        try:
+            vectors = int(db.query(RagVector).count())
+        finally:
+            db.close()
+        return {
+            "backend": "sqlite",
+            "ready": True,
+            "location": "SQLite application database",
+            "reason": None,
+            "vectors": vectors,
+        }
+    except SQLAlchemyError as exc:
+        return {
+            "backend": "sqlite",
+            "ready": False,
+            "location": "SQLite application database",
+            "reason": str(exc)[:300],
+            "vectors": None,
+        }

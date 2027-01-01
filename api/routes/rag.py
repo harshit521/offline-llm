@@ -27,11 +27,17 @@ import documents as service
 import embeddings
 import rag
 import rag_config
+from concurrency_manager import acquire_generation, release_generation
 from prompt_templates import build_prompt_messages
 from embedding_server import EmbeddingServerError, embedding_server
 from models import get_db
 from rag_models import RagDocument
-from routes.chat import ChatRequest, build_chat_stream_response, run_chat
+from routes.chat import (
+    ChatRequest,
+    _ensure_model_ready,
+    build_chat_stream_response,
+    run_chat,
+)
 
 logger = logging.getLogger("offline_llm.rag_api")
 
@@ -143,6 +149,32 @@ async def search_documents(request: SearchRequest):
             }
             for s in sources
         ],
+    }
+
+
+@router.post("/documents/reindex-stale", status_code=202)
+async def reindex_stale_documents(background_tasks: BackgroundTasks):
+    """Re-index every document left over from a previous embedding model."""
+    db = get_db()
+    try:
+        started, skipped = service.start_stale_reindex(db)
+        document_ids = [document.id for document in started]
+    except SQLAlchemyError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=500, detail="Could not schedule stale re-indexing."
+        ) from exc
+    finally:
+        db.close()
+
+    for document_id in document_ids:
+        background_tasks.add_task(service.ingest_document, document_id)
+
+    return {
+        "success": True,
+        "reindexed": len(document_ids),
+        "document_ids": document_ids,
+        "skipped": skipped,
     }
 
 
@@ -269,8 +301,15 @@ async def _augment(request: RagChatRequest) -> tuple[ChatRequest, list[dict]]:
 @router.post("/rag/chat")
 async def rag_chat(request: RagChatRequest):
     """Chat that answers from the knowledge base. Adds ``sources`` to the reply."""
-    inner, sources = await _augment(request)
-    result = await run_chat(inner, sources=sources)
+    # Acquire before retrieval so a busy server returns 409 without spending an
+    # embedding request, and the retrieved context cannot go stale while waiting.
+    _ensure_model_ready(request.model_id)
+    await acquire_generation()
+    try:
+        inner, sources = await _augment(request)
+        result = await run_chat(inner, sources=sources, acquire_lock=False)
+    finally:
+        release_generation()
     result["sources"] = sources
     return result
 
@@ -278,8 +317,16 @@ async def rag_chat(request: RagChatRequest):
 @router.post("/rag/chat/stream")
 async def rag_chat_stream(request: RagChatRequest):
     """Streaming variant. The first SSE event is ``{"sources": [...]}``."""
-    inner, sources = await _augment(request)
-    response = await build_chat_stream_response(inner, sources=sources)
+    _ensure_model_ready(request.model_id)
+    await acquire_generation()
+    try:
+        inner, sources = await _augment(request)
+        response = await build_chat_stream_response(
+            inner, sources=sources, acquire_lock=False
+        )
+    except BaseException:
+        release_generation()
+        raise
 
     if sources:
         original = response.body_iterator

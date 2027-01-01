@@ -2,11 +2,13 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  clearAllDocuments,
   deleteDocument,
   getDocument,
   getEmbeddingStatus,
   listDocuments,
   reindexDocument,
+  reindexStaleDocuments,
   setDocumentEnabled,
   uploadDocument,
 } from '@/lib/api'
@@ -14,11 +16,13 @@ import type { DocumentRecord, EmbeddingStatus } from '@/types'
 import Documents from './Documents'
 
 vi.mock('@/lib/api', () => ({
+  clearAllDocuments: vi.fn(),
   deleteDocument: vi.fn(),
   getDocument: vi.fn(),
   getEmbeddingStatus: vi.fn(),
   listDocuments: vi.fn(),
   reindexDocument: vi.fn(),
+  reindexStaleDocuments: vi.fn(),
   setDocumentEnabled: vi.fn(),
   uploadDocument: vi.fn(),
 }))
@@ -79,10 +83,21 @@ beforeEach(() => {
   })
   vi.mocked(reindexDocument).mockResolvedValue(doc({ status: 'PROCESSING' }))
   vi.mocked(setDocumentEnabled).mockResolvedValue(doc({ enabled: false }))
+  vi.mocked(clearAllDocuments).mockResolvedValue({
+    success: true,
+    deleted: 1,
+  })
+  vi.mocked(reindexStaleDocuments).mockResolvedValue({
+    success: true,
+    reindexed: 1,
+    document_ids: ['doc-1'],
+    skipped: [],
+  })
 })
 
 afterEach(() => {
   vi.restoreAllMocks()
+  window.history.replaceState({}, '', '/')
 })
 
 describe('Documents page', () => {
@@ -104,7 +119,28 @@ describe('Documents page', () => {
     expect(screen.getAllByText('2 KB')).toHaveLength(3)
     expect(screen.getAllByText('INDEXED')).toHaveLength(1)
     expect(screen.getAllByText(/No extractable text found\./).length).toBeGreaterThan(0)
-    expect(screen.getByText(/STALE/)).toBeInTheDocument()
+    expect(screen.getByText('STALE · RE-INDEX')).toBeInTheDocument()
+  })
+
+  it('shows the embedding model and runtime status above the documents', async () => {
+    render(<Documents />)
+    const status = await screen.findByLabelText('Embedding status')
+    expect(status).toHaveTextContent('nomic-embed')
+    expect(status).toHaveTextContent(/CONFIGURED/)
+    expect(status).toHaveTextContent(/UNLOADED/)
+  })
+
+  it('shows live indexing progress for processing documents', async () => {
+    vi.mocked(listDocuments).mockResolvedValue([
+      doc({
+        status: 'PROCESSING',
+        progress: { stage: 'embedding', current: 0, total: 4 },
+      }),
+    ])
+    render(<Documents />)
+    expect(
+      await screen.findByText(/PROCESSING · EMBEDDING 0\/4/),
+    ).toBeInTheDocument()
   })
 
   it('shows an empty state', async () => {
@@ -186,6 +222,63 @@ describe('Documents page', () => {
     expect(deleteDocument).not.toHaveBeenCalled()
   })
 
+  it('clears all documents after confirmation', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    vi.mocked(clearAllDocuments).mockResolvedValue({
+      success: true,
+      deleted: 2,
+    })
+    render(<Documents />)
+    await screen.findByText('plants.pdf')
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Clear all documents' }),
+    )
+
+    await waitFor(() => expect(clearAllDocuments).toHaveBeenCalledTimes(1))
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'Deleted 2 documents.',
+    )
+  })
+
+  it('does not clear all documents when the confirmation is declined', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(false)
+    render(<Documents />)
+    await screen.findByText('plants.pdf')
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Clear all documents' }),
+    )
+
+    expect(clearAllDocuments).not.toHaveBeenCalled()
+  })
+
+  it('shows the stale count and re-indexes stale documents in bulk', async () => {
+    vi.mocked(listDocuments).mockResolvedValue([
+      doc({ id: 'doc-1', name: 'old.pdf', stale: true }),
+      doc({ id: 'doc-2', name: 'older.pdf', stale: true }),
+    ])
+    vi.mocked(reindexStaleDocuments).mockResolvedValue({
+      success: true,
+      reindexed: 2,
+      document_ids: ['doc-1', 'doc-2'],
+      skipped: [],
+    })
+    render(<Documents />)
+
+    const button = await screen.findByRole('button', {
+      name: 'Re-index stale (2)',
+    })
+    expect(screen.getByText(/2 STALE/)).toBeInTheDocument()
+
+    fireEvent.click(button)
+
+    await waitFor(() => expect(reindexStaleDocuments).toHaveBeenCalledTimes(1))
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'Re-indexing 2 stale documents.',
+    )
+  })
+
   it('re-indexes a document', async () => {
     render(<Documents />)
     await screen.findByText('plants.pdf')
@@ -193,6 +286,15 @@ describe('Documents page', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Re-index plants.pdf' }))
 
     await waitFor(() => expect(reindexDocument).toHaveBeenCalledWith('doc-1'))
+  })
+
+  it('opens the document referenced by a citation link', async () => {
+    window.history.replaceState({}, '', '/documents?open=doc-1')
+    render(<Documents />)
+
+    expect(
+      await screen.findByText('Chlorophyll absorbs sunlight.'),
+    ).toBeInTheDocument()
   })
 
   it('opens a document, previews chunks, and toggles context use', async () => {
@@ -204,7 +306,7 @@ describe('Documents page', () => {
     ).toBeInTheDocument()
     const dialogArea = screen.getByText('EMBEDDING').parentElement as HTMLElement
     expect(within(dialogArea).getByText('EMBEDDING')).toBeInTheDocument()
-    expect(screen.getByText('nomic-embed')).toBeInTheDocument()
+    expect(within(dialogArea).getByText('nomic-embed')).toBeInTheDocument()
 
     const toggle = screen.getByRole('switch', { name: 'Use as context' })
     expect(toggle).toHaveAttribute('aria-checked', 'true')

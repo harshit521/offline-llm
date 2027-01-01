@@ -12,6 +12,7 @@ import type {
   RegisteredModel,
   RuntimeStatus,
   SystemCapabilities,
+  SystemStatus,
 } from '@/types'
 
 // Backend API URL from environment variables with development fallback.
@@ -401,6 +402,11 @@ export async function getCapabilities(): Promise<SystemCapabilities> {
   return requestJson<SystemCapabilities>('/api/system/capabilities')
 }
 
+/** Real backend, runtime, storage, document, and telemetry status. */
+export async function getSystemStatus(): Promise<SystemStatus> {
+  return requestJson<SystemStatus>('/api/system/status')
+}
+
 /** Append a message to a conversation. */
 export async function addConversationMessage(
   id: string,
@@ -487,6 +493,16 @@ export async function clearAllDocuments(): Promise<{
   deleted: number
 }> {
   return requestJson('/api/documents', { method: 'DELETE' })
+}
+
+/** Re-index every document left over from a previous embedding model. */
+export async function reindexStaleDocuments(): Promise<{
+  success: boolean
+  reindexed: number
+  document_ids: string[]
+  skipped: string[]
+}> {
+  return requestJson('/api/documents/reindex-stale', { method: 'POST' })
 }
 
 /** Embedding model configuration and runtime state. */
