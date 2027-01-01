@@ -58,8 +58,19 @@ htmlcov/
 *.sqlite3
 
 # Downloaded GGUF models and managed llama-server logs (large / local)
+*.gguf
 api/models/
 api/logs/
+
+# Uploaded document originals and Chroma vector data (also protected by
+# per-directory .gitignore files created at runtime)
+api/documents/
+api/vectordb/
+
+# SQLite WAL/SHM sidecars and local backups
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite.backup
 
 # =========================
 # Secrets / certificates
