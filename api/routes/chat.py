@@ -11,7 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 import config
 from chat_service import stream_and_persist
-from context_service import build_chat_context
+from context_service import prepare_chat_context
 from conversations import (
     DEFAULT_TITLE,
     AssistantMessageNotFound,
@@ -94,10 +94,10 @@ def _ensure_model_ready(model_id: str | None) -> None:
 async def _prepare_chat_context(
     request: ChatRequest,
     conversation_id: str,
-) -> list[dict]:
+) -> tuple[list[dict], int]:
 
     try:
-        return await build_chat_context(
+        return await prepare_chat_context(
             messages=request.messages,
             conversation_id=conversation_id,
             max_tokens=request.max_tokens,
@@ -144,14 +144,18 @@ def _open_turn(request: ChatRequest) -> tuple[str, str, str | None]:
         db.close()
 
 
-@router.post("")
-async def create_chat(request: ChatRequest):
+async def run_chat(
+    request: ChatRequest,
+    *,
+    sources: list[dict] | None = None,
+):
+    """Run a non-streaming turn, optionally persisting RAG ``sources``."""
     _ensure_model_ready(request.model_id)
     await acquire_generation()
     try:
         conversation_id, title, replace_message_id = _open_turn(request)
 
-        prepared_messages = await _prepare_chat_context(
+        prepared_messages, max_tokens = await _prepare_chat_context(
             request, conversation_id
         )
 
@@ -159,7 +163,7 @@ async def create_chat(request: ChatRequest):
             result = await chat(
                 messages=prepared_messages,
                 temperature=request.temperature,
-                max_tokens=request.max_tokens,
+                max_tokens=max_tokens,
                 top_p=request.top_p,
                 sampling_top_k=request.sampling_top_k,
             )
@@ -179,6 +183,7 @@ async def create_chat(request: ChatRequest):
             conversation_id,
             result.get("content") or "",
             tokens=usage.get("completion_tokens"),
+            sources=sources,
             replace_message_id=replace_message_id,
         )
 
@@ -187,6 +192,11 @@ async def create_chat(request: ChatRequest):
         return result
     finally:
         release_generation()
+
+
+@router.post("")
+async def create_chat(request: ChatRequest):
+    return await run_chat(request)
 
 
 class LockedStreamingResponse(StreamingResponse):
@@ -203,24 +213,31 @@ class LockedStreamingResponse(StreamingResponse):
                 release_generation()
 
 
-@router.post("/stream")
-async def create_chat_stream(request: ChatRequest):
+async def build_chat_stream_response(
+    request: ChatRequest,
+    *,
+    sources: list[dict] | None = None,
+):
+    """Build a streaming turn response, persisting RAG ``sources`` when done."""
     _ensure_model_ready(request.model_id)
     await acquire_generation()
 
     try:
         conversation_id, _, replace_message_id = _open_turn(request)
-        prepared_messages = await _prepare_chat_context(request, conversation_id)
+        prepared_messages, max_tokens = await _prepare_chat_context(
+            request, conversation_id
+        )
 
         async def generate():
             stream = stream_and_persist(
                 messages=prepared_messages,
                 temperature=request.temperature,
-                max_tokens=request.max_tokens,
+                max_tokens=max_tokens,
                 top_p=request.top_p,
                 sampling_top_k=request.sampling_top_k,
                 conversation_id=conversation_id,
                 replace_message_id=replace_message_id,
+                sources=sources,
             )
             try:
                 async for chunk in stream:
@@ -245,6 +262,11 @@ async def create_chat_stream(request: ChatRequest):
     except BaseException:
         release_generation()
         raise
+
+
+@router.post("/stream")
+async def create_chat_stream(request: ChatRequest):
+    return await build_chat_stream_response(request)
 
 
 @router.get("/health")

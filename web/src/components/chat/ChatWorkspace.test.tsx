@@ -182,6 +182,52 @@ describe('ChatWorkspace document retrieval', () => {
     expect(await screen.findByText('[1] plants.pdf · p.3')).toBeInTheDocument()
   })
 
+  it('restores persisted sources when reloading a saved conversation', async () => {
+    vi.mocked(getConversation).mockResolvedValue({
+      id: 'conv-1',
+      title: 'Saved chat',
+      model: 'Model A',
+      created_at: null,
+      updated_at: null,
+      message_count: 2,
+      preview: 'Grounded answer [1]',
+      messages: [
+        {
+          id: 'm1',
+          conversation_id: 'conv-1',
+          role: 'user',
+          content: 'What does chlorophyll do?',
+          tokens: 6,
+          created_at: null,
+        },
+        {
+          id: 'm2',
+          conversation_id: 'conv-1',
+          role: 'assistant',
+          content: 'Grounded answer [1]',
+          tokens: 4,
+          created_at: null,
+          sources: [
+            {
+              n: 1,
+              document_id: 'doc-1',
+              document_name: 'plants.pdf',
+              page: 3,
+              chunk_index: 0,
+              score: 0.82,
+              snippet: 'Chlorophyll absorbs sunlight.',
+            },
+          ],
+        },
+      ],
+    })
+
+    await renderWorkspace('/workspace?conversation=conv-1')
+
+    expect(await screen.findByText('Grounded answer [1]')).toBeInTheDocument()
+    expect(await screen.findByText('[1] plants.pdf · p.3')).toBeInTheDocument()
+  })
+
   it('shows the sources returned by the non-streaming endpoint', async () => {
     updateSettings({ useDocuments: true, streaming: false })
     vi.mocked(sendChat).mockResolvedValue({

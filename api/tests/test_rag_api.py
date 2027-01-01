@@ -266,6 +266,11 @@ class RagChatTests(_Base):
         finally:
             db.close()
 
+    def _persisted_messages(self, conversation_id: str) -> list[dict]:
+        response = self.client.get(f"/api/chat/conversations/{conversation_id}")
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()["messages"]
+
     def test_context_is_injected_but_not_stored(self) -> None:
         reply = AsyncMock(
             return_value={"content": "It absorbs light [1].", "usage": {"completion_tokens": 5}, "model": "m"}
@@ -289,6 +294,90 @@ class RagChatTests(_Base):
             self._stored(body["conversation_id"]),
             [("assistant", "It absorbs light [1]."), ("user", question)],
         )
+
+
+    def test_non_streaming_sources_are_persisted_and_restored(self) -> None:
+        reply = AsyncMock(
+            return_value={
+                "content": "It absorbs light [1].",
+                "usage": {"completion_tokens": 5},
+                "model": "m",
+            }
+        )
+        question = "How does chlorophyll absorb sunlight?"
+        with patch("routes.chat.chat", reply):
+            body = self.client.post(
+                "/api/rag/chat",
+                json={"messages": [{"role": "user", "content": question}]},
+            ).json()
+
+        self.assertEqual(body["sources"][0]["document_name"], "plants.txt")
+        messages = self._persisted_messages(body["conversation_id"])
+        self.assertEqual([m["role"] for m in messages], ["user", "assistant"])
+        self.assertEqual(messages[0]["sources"], [])
+        self.assertEqual(messages[1]["sources"], body["sources"])
+        self.assertIn("Photosynthesis", messages[1]["sources"][0]["snippet"])
+
+    def test_streaming_sources_are_persisted_and_restored(self) -> None:
+        async def fake_stream(messages, **kwargs):
+            yield {"content": "Plants use light."}
+            yield {"done": True}
+
+        with patch("chat_service.stream_chat", fake_stream):
+            response = self.client.post(
+                "/api/rag/chat/stream",
+                json={
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": "How does chlorophyll absorb sunlight?",
+                        }
+                    ]
+                },
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        events = [
+            json.loads(line[5:].strip())
+            for line in response.text.splitlines()
+            if line.startswith("data:") and line[5:].strip() != "[DONE]"
+        ]
+        persisted = self._persisted_messages(response.headers["x-conversation-id"])
+        assistant = [m for m in persisted if m["role"] == "assistant"][0]
+        self.assertEqual(assistant["sources"], events[0]["sources"])
+        self.assertEqual(assistant["sources"][0]["document_name"], "plants.txt")
+
+    def test_regeneration_replaces_persisted_sources(self) -> None:
+        reply = AsyncMock(
+            return_value={"content": "first [1]", "usage": None, "model": "m"}
+        )
+        with patch("routes.chat.chat", reply):
+            first = self.client.post(
+                "/api/rag/chat",
+                json={"messages": [{"role": "user", "content": "What is chlorophyll?"}]},
+            ).json()
+        self.assertTrue(first["sources"])
+
+        # No documents remain, so regenerating should clear the old sources.
+        self.client.delete("/api/documents")
+        reply = AsyncMock(return_value={"content": "second", "usage": None, "model": "m"})
+        with patch("routes.chat.chat", reply):
+            second = self.client.post(
+                "/api/rag/chat",
+                json={
+                    "conversation_id": first["conversation_id"],
+                    "persist_user_message": False,
+                    "replace_assistant_index": 0,
+                    "messages": [{"role": "user", "content": "What is chlorophyll?"}],
+                },
+            ).json()
+        self.assertEqual(second["sources"], [])
+        assistant = [
+            m
+            for m in self._persisted_messages(first["conversation_id"])
+            if m["role"] == "assistant"
+        ][0]
+        self.assertEqual(assistant["content"], "second")
+        self.assertEqual(assistant["sources"], [])
 
     def test_follow_up_continues_the_same_conversation(self) -> None:
         reply = AsyncMock(return_value={"content": "ok", "usage": None, "model": "m"})

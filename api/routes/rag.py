@@ -31,7 +31,7 @@ from prompt_templates import build_prompt_messages
 from embedding_server import EmbeddingServerError, embedding_server
 from models import get_db
 from rag_models import RagDocument
-from routes.chat import ChatRequest, create_chat, create_chat_stream
+from routes.chat import ChatRequest, build_chat_stream_response, run_chat
 
 logger = logging.getLogger("offline_llm.rag_api")
 
@@ -270,7 +270,7 @@ async def _augment(request: RagChatRequest) -> tuple[ChatRequest, list[dict]]:
 async def rag_chat(request: RagChatRequest):
     """Chat that answers from the knowledge base. Adds ``sources`` to the reply."""
     inner, sources = await _augment(request)
-    result = await create_chat(inner)
+    result = await run_chat(inner, sources=sources)
     result["sources"] = sources
     return result
 
@@ -279,7 +279,7 @@ async def rag_chat(request: RagChatRequest):
 async def rag_chat_stream(request: RagChatRequest):
     """Streaming variant. The first SSE event is ``{"sources": [...]}``."""
     inner, sources = await _augment(request)
-    response = await create_chat_stream(inner)
+    response = await build_chat_stream_response(inner, sources=sources)
 
     if sources:
         original = response.body_iterator

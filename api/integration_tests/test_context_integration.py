@@ -1,18 +1,24 @@
 import asyncio
 
+from unittest.mock import patch
+
+import support
+
+from runtime import runtime_manager
+
 from models import init_db, get_db, Conversation, ConversationMemory
 from conversations import create_conversation
 from llama_client import set_runtime_base_url
 from context_service import build_chat_context
 from context_manager import count_message_tokens
 from memory_service import get_memory
-from runtime import runtime_manager
-from unittest.mock import patch
 
 
 async def main():
+    if not support.require_llama_server():
+        return
 
-    set_runtime_base_url("http://127.0.0.1:8081")
+    set_runtime_base_url(support.LLAMA_BASE_URL)
     init_db()
 
     db = get_db()

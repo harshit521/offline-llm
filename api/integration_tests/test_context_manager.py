@@ -1,18 +1,21 @@
 import asyncio
 
+import support
+
 from context_manager import (
     count_tokens,
     count_message_tokens,
     calculate_input_budget,
     prepare_context
 )
-
 from llama_client import set_runtime_base_url
 
 
 async def main():
+    if not support.require_llama_server():
+        return
 
-    set_runtime_base_url("http://127.0.0.1:8081")
+    set_runtime_base_url(support.LLAMA_BASE_URL)
 
     print("Text tokens:", await count_tokens("Hello World"))
     print("Empty text:", await count_tokens(""))

@@ -154,6 +154,9 @@ export function ChatWorkspace() {
             role: message.role === 'assistant' ? 'ASSISTANT' : 'USER',
             text: message.content,
             time: formatMessageTime(message.created_at),
+            ...(message.sources && message.sources.length > 0
+              ? { sources: message.sources }
+              : {}),
           })),
         )
       })

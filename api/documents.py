@@ -317,7 +317,7 @@ def prepare() -> None:
     global _prepared
     if _prepared:
         return
-    rag_config.ensure_private_dir(rag_config.DOCUMENTS_DIR)
+    rag_config.ensure_storage_directories()
     try:
         interrupted = recover_interrupted()
     except SQLAlchemyError:

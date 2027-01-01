@@ -4,9 +4,10 @@ Phase 2 introduced conversations/messages. Phase 3 adds the persistent model
 registry. ``Base.metadata.create_all`` is used for schema initialization; it is
 idempotent and only creates missing tables, so existing databases keep working.
 
-``create_all`` does not add indexes to tables that already exist, which means a
-database created before an index was declared would never receive it. The
-``ensure_indexes`` migration below closes that gap at every startup.
+``create_all`` does not add columns or indexes to tables that already exist.
+New columns are applied through the versioned migrations in ``migrations.py``
+(recorded in the ``schema_migrations`` table), and ``ensure_indexes`` closes
+the gap for indexes at every startup.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from sqlalchemy import (
     String,
     Text,
     create_engine,
+    event,
 )
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 
@@ -32,6 +34,18 @@ engine = create_engine(
     echo=False,
     connect_args={"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {},
 )
+
+if DATABASE_URL.startswith("sqlite"):
+    @event.listens_for(engine, "connect")
+    def _configure_sqlite(dbapi_connection, _connection_record) -> None:
+        """Enforce foreign keys and use WAL for better reader/writer overlap."""
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.execute("PRAGMA journal_mode=WAL")
+        finally:
+            cursor.close()
+
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
@@ -73,6 +87,8 @@ class Message(Base):
     role = Column(String, nullable=False)  # 'user' or 'assistant'
     content = Column(Text, nullable=False)
     tokens = Column(Integer, nullable=True, default=0)
+    # JSON list of retrieval sources that backed this assistant answer.
+    sources = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), default=_utcnow, nullable=False)
 
     conversation = relationship("Conversation", back_populates="messages")
@@ -134,8 +150,11 @@ def ensure_indexes() -> None:
 
 
 def init_db() -> None:
-    """Create any missing tables and indexes."""
+    """Create missing tables, apply schema migrations, and ensure indexes."""
     Base.metadata.create_all(bind=engine)
+    from migrations import run_migrations
+
+    run_migrations(engine)
     ensure_indexes()
 
 

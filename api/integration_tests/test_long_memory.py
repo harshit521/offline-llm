@@ -1,6 +1,11 @@
 import asyncio
 
 from unittest.mock import patch
+
+import support
+
+from runtime import runtime_manager
+
 from models import get_db, init_db, Conversation, ConversationMemory
 from conversations import create_conversation
 from context_service import build_chat_context
@@ -10,8 +15,10 @@ from llama_client import set_runtime_base_url
 
 
 async def main():
+    if not support.require_llama_server():
+        return
 
-    set_runtime_base_url("http://127.0.0.1:8081")
+    set_runtime_base_url(support.LLAMA_BASE_URL)
 
     init_db()
     db = get_db()
@@ -46,8 +53,9 @@ async def main():
 
         before = await count_message_tokens(messages)
 
-        with patch(
-            "context_service.runtime_manager.snapshot",
+        with patch.object(
+            runtime_manager,
+            "snapshot",
             return_value={"model_context": 2048}
         ):
 
@@ -92,4 +100,5 @@ async def main():
         db.close()
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())

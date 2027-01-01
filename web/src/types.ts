@@ -100,6 +100,8 @@ export interface PersistedMessage {
   role: 'user' | 'assistant' | 'system'
   content: string
   tokens: number
+  /** Retrieval sources persisted with this assistant message, if any. */
+  sources?: DocumentSource[]
   created_at: string | null
 }
 

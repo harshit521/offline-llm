@@ -33,9 +33,13 @@ jobs:
         run: python api/tests/check_test_discovery.py
 
       - name: Run unit tests
-        # The test bootstrap disables the llama-server binary, so no model or
+        # The test bootstrap disables the llama-server binary and points the
+        # database and RAG storage at a temporary directory, so no model or
         # inference service is required in CI.
         run: python -m unittest discover -s api/tests -v
+
+      - name: Verify tests did not touch the local database
+        run: test ! -e api/database.sqlite
 
   frontend:
     name: Frontend checks

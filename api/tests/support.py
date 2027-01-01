@@ -22,6 +22,8 @@ TMP_DIR = tempfile.mkdtemp(prefix="offline-llm-tests-")
 os.environ["DATABASE_URL"] = f"sqlite:///{TMP_DIR}/test.sqlite"
 os.environ["MODELS_DIR"] = f"{TMP_DIR}/models"
 os.environ["MODEL_LOG_DIR"] = f"{TMP_DIR}/logs"
+os.environ["DOCUMENTS_DIR"] = f"{TMP_DIR}/documents"
+os.environ["VECTOR_DB_DIR"] = f"{TMP_DIR}/vectordb"
 os.environ["LLAMA_SERVER_BIN"] = "/nonexistent/llama-server"
 os.environ["MODEL_LOAD_TIMEOUT"] = "2"
 

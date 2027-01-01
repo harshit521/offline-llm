@@ -1,5 +1,7 @@
 import asyncio
 
+import support
+
 from models import init_db, get_db, Conversation
 from conversations import create_conversation
 from llama_client import set_runtime_base_url
@@ -7,8 +9,10 @@ from memory_service import update_memory, get_memory
 
 
 async def main():
+    if not support.require_llama_server():
+        return
 
-    set_runtime_base_url("http://127.0.0.1:8081")
+    set_runtime_base_url(support.LLAMA_BASE_URL)
 
     init_db()
 

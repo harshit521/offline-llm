@@ -12,7 +12,7 @@ import support  # noqa: F401  (configure isolated test environment first)
 from chat_service import stream_and_persist
 
 
-def run_stream(fake_stream, *, replace_message_id=None):
+def run_stream(fake_stream, *, replace_message_id=None, sources=None):
     async def scenario():
         with (
             patch("chat_service.stream_chat", new=fake_stream),
@@ -27,6 +27,7 @@ def run_stream(fake_stream, *, replace_message_id=None):
                     top_p=0.9,
                     conversation_id="test-conversation",
                     replace_message_id=replace_message_id,
+                    sources=sources,
                 )
             ]
         return events, save
@@ -52,7 +53,36 @@ class ChatServiceErrorTests(unittest.TestCase):
             )
         )
         save.assert_called_once_with(
-            "test-conversation", "Partial answer", replace_message_id=None
+            "test-conversation",
+            "Partial answer",
+            sources=None,
+            replace_message_id=None,
+        )
+
+    def test_completed_stream_persists_sources(self):
+        async def fake_stream(**kwargs):
+            yield {"content": "Complete answer"}
+            yield {"done": True}
+
+        sources = [
+            {
+                "n": 1,
+                "document_id": "doc-1",
+                "document_name": "plants.txt",
+                "page": None,
+                "chunk_index": 0,
+                "score": 0.9,
+                "snippet": "Chlorophyll absorbs sunlight.",
+            }
+        ]
+        events, save = run_stream(fake_stream, sources=sources)
+
+        self.assertEqual(events[-1], "data: [DONE]\n\n")
+        save.assert_called_once_with(
+            "test-conversation",
+            "Complete answer",
+            sources=sources,
+            replace_message_id=None,
         )
 
     def test_connection_error_emits_friendly_error(self):
@@ -107,7 +137,10 @@ class ChatServiceErrorTests(unittest.TestCase):
             )
         )
         save.assert_called_once_with(
-            "test-conversation", "Before failure", replace_message_id=None
+            "test-conversation",
+            "Before failure",
+            sources=None,
+            replace_message_id=None,
         )
 
     def test_regeneration_failure_preserves_the_existing_answer(self):

@@ -131,6 +131,12 @@ def ensure_private_dir(path: Path) -> Path:
     return path
 
 
+def ensure_storage_directories() -> None:
+    """Create the document and vector storage directories at startup."""
+    ensure_private_dir(DOCUMENTS_DIR)
+    ensure_private_dir(VECTOR_DB_DIR)
+
+
 def chunk_budget_warnings() -> list[str]:
     """Explain settings that would make chunks too large for the embedder."""
     warnings: list[str] = []

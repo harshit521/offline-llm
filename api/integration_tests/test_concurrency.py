@@ -1,13 +1,13 @@
 import asyncio
+
 import httpx
 
-URL = "http://127.0.0.1:8000/api/chat"
+import support
 
 
 async def send_request(client, name, question):
-
     response = await client.post(
-        URL,
+        "/api/chat",
         json={
             "messages": [
                 {
@@ -28,8 +28,22 @@ async def send_request(client, name, question):
 
 
 async def main():
+    if not support.require_llama_server():
+        return
 
-    async with httpx.AsyncClient(timeout=300) as client:
+    from app import app
+    from llama_client import set_runtime_base_url
+    from models import init_db
+
+    set_runtime_base_url(support.LLAMA_BASE_URL)
+    init_db()
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(
+        transport=transport,
+        base_url="http://integration.test",
+        timeout=300,
+    ) as client:
 
         results = await asyncio.gather(
             send_request(
@@ -57,4 +71,5 @@ async def main():
         print("ALL TESTS PASSED")
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())

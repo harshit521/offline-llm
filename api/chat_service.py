@@ -23,6 +23,7 @@ async def stream_and_persist(
     conversation_id: str,
     sampling_top_k: int = 40,
     replace_message_id: str | None = None,
+    sources: list[dict] | None = None,
 ) -> AsyncGenerator[str, None]:
 
     chunks = []
@@ -42,6 +43,7 @@ async def stream_and_persist(
         saved = save_assistant_message(
             conversation_id,
             text,
+            sources=sources,
             replace_message_id=None,
         )
         if saved is None:
@@ -75,6 +77,7 @@ async def stream_and_persist(
                     saved = save_assistant_message(
                         conversation_id,
                         text,
+                        sources=sources,
                         replace_message_id=replace_message_id,
                     )
 
@@ -108,6 +111,7 @@ async def stream_and_persist(
             saved = save_assistant_message(
                 conversation_id,
                 text or "Generation stopped",
+                sources=sources,
             )
 
             if saved is None:

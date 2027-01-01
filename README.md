@@ -451,6 +451,11 @@ make test-backend    # test discovery check + unittest suite
 make test-frontend   # cd web && npm test
 ```
 
+Manual integration scripts that talk to a real, running `llama-server` live
+in `api/integration_tests/` (see its README). They point the database and RAG
+storage at temporary directories, skip cleanly when no server is reachable,
+and are not part of `make test` or CI.
+
 Other useful targets: `make typecheck`, `make lint`, `make build`.
 
 ### Continuous integration
@@ -460,8 +465,9 @@ dispatch:
 
 - **Backend** — installs `api/requirements.txt`, verifies every `test_*.py` file
   has discoverable unittest tests (`api/tests/check_test_discovery.py`), and
-  runs the unittest suite. The test bootstrap disables `llama-server`, so CI
-  needs no model or inference service.
+  runs the unittest suite against a temporary database and RAG storage. The
+  test bootstrap disables `llama-server`, so CI needs no model or inference
+  service, and a final check ensures `api/database.sqlite` was not created.
 - **Frontend** — `npm ci --legacy-peer-deps`, then type check, lint, Vitest, and
   the production build.
 

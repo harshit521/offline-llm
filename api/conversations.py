@@ -8,6 +8,7 @@ session open for the lifetime of a response.
 
 from __future__ import annotations
 
+import json
 import logging
 import uuid
 from datetime import datetime, timezone
@@ -61,6 +62,23 @@ def derive_preview(text: str) -> str:
     return cleaned[: PREVIEW_MAX_LENGTH - 1].rstrip() + "…"
 
 
+def _encode_sources(sources: list[dict] | None) -> str | None:
+    if not sources:
+        return None
+    return json.dumps(sources, ensure_ascii=False)
+
+
+def _decode_sources(raw: str | None) -> list[dict]:
+    if not raw:
+        return []
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        logger.warning("Ignoring malformed persisted message sources")
+        return []
+    return value if isinstance(value, list) else []
+
+
 def serialize_message(message: Message) -> dict:
     return {
         "id": message.id,
@@ -68,6 +86,7 @@ def serialize_message(message: Message) -> dict:
         "role": message.role,
         "content": message.content,
         "tokens": int(message.tokens or 0),
+        "sources": _decode_sources(message.sources),
         "created_at": _iso(message.created_at),
     }
 
@@ -143,6 +162,7 @@ def add_message(
     role: str,
     content: str,
     tokens: int | None = None,
+    sources: list[dict] | None = None,
     commit: bool = True,
 ) -> Message:
     now = _now()
@@ -152,6 +172,7 @@ def add_message(
         role=role,
         content=content,
         tokens=tokens or 0,
+        sources=_encode_sources(sources),
         created_at=now,
     )
     conversation.updated_at = now
@@ -246,6 +267,7 @@ def save_assistant_message(
     content: str,
     *,
     tokens: int | None = None,
+    sources: list[dict] | None = None,
     replace_message_id: str | None = None,
 ) -> dict | None:
     """Persist an assistant response in its own short-lived session.
@@ -287,6 +309,7 @@ def save_assistant_message(
                 return None
             message.content = content
             message.tokens = tokens or 0
+            message.sources = _encode_sources(sources)
             conversation.updated_at = _now()
             db.commit()
             db.refresh(message)
@@ -298,6 +321,7 @@ def save_assistant_message(
             role="assistant",
             content=content,
             tokens=tokens,
+            sources=sources,
         )
         return serialize_message(message)
     except Exception:  # pragma: no cover - persistence must not break streaming

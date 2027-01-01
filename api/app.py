@@ -5,7 +5,10 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 import config
+import rag_config
+from documents import prepare as prepare_documents
 from downloads import download_manager
+from embedding_server import embedding_server
 from models import init_db
 from routes.chat import router as chat_router
 from routes.models import router as models_router
@@ -24,11 +27,14 @@ logger = logging.getLogger("offline_llm.app")
 async def lifespan(_: FastAPI):
     init_db()
     config.ensure_directories()
+    rag_config.ensure_storage_directories()
+    prepare_documents()
     logger.info("Models directory: %s", config.MODELS_DIR)
     try:
         yield
     finally:
         await download_manager.shutdown()
+        await embedding_server.shutdown()
         await runtime_manager.shutdown()
 
 
