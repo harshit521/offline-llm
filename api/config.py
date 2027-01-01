@@ -12,11 +12,25 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from desktop_paths import (
+    data_layout,
+    desktop_mode_enabled,
+    ensure_layout,
+    resolve_data_dir,
+)
+
 BASE_DIR = Path(__file__).resolve().parent
 
 # Load api/.env without overriding variables that are already set by the
 # process (this keeps tests and systemd-style deployments in control).
 load_dotenv(BASE_DIR / ".env", override=False)
+
+# The packaged desktop app (and any process given OFFLINE_LLM_DATA_DIR) keeps
+# every writable artifact under one per-user data directory. The normal web
+# development workflow keeps the historical api/ paths untouched.
+DESKTOP_MODE = desktop_mode_enabled()
+DATA_DIR: Path | None = resolve_data_dir() if DESKTOP_MODE else None
+DESKTOP_LAYOUT = ensure_layout(DATA_DIR) if DATA_DIR is not None else data_layout(BASE_DIR)
 
 
 def _int(name: str, default: int) -> int:
@@ -49,16 +63,25 @@ def _path(name: str, default: Path) -> Path:
 
 # Database URL. Defaults to the SQLite file used since Phase 2. Tests point
 # this at a temporary file.
+DEFAULT_DATABASE_PATH = (
+    DESKTOP_LAYOUT["database_file"] if DESKTOP_MODE else BASE_DIR / "database.sqlite"
+)
 DATABASE_URL = os.getenv(
     "DATABASE_URL",
-    f"sqlite:///{(BASE_DIR / 'database.sqlite').as_posix()}",
+    f"sqlite:///{DEFAULT_DATABASE_PATH.as_posix()}",
 )
 
 # Where downloaded / registered GGUF files live.
-MODELS_DIR = _path("MODELS_DIR", BASE_DIR / "models")
+MODELS_DIR = _path(
+    "MODELS_DIR",
+    DESKTOP_LAYOUT["models"] if DESKTOP_MODE else BASE_DIR / "models",
+)
 
 # llama-server stdout/stderr logs for managed instances.
-MODEL_LOG_DIR = _path("MODEL_LOG_DIR", BASE_DIR / "logs")
+MODEL_LOG_DIR = _path(
+    "MODEL_LOG_DIR",
+    DESKTOP_LAYOUT["logs"] if DESKTOP_MODE else BASE_DIR / "logs",
+)
 
 # --- llama.cpp -------------------------------------------------------------
 

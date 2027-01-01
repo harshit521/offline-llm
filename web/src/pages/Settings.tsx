@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { LoaderCircle, ShieldCheck, Trash2 } from 'lucide-react'
 
 import { PageHeader } from '@/components/ui/PageHeader'
+import { DesktopSettingsSection } from '@/components/desktop/DesktopSettingsSection'
 import {
   clearAllConversations,
   clearAllDocuments,
@@ -408,6 +409,8 @@ export default function Settings() {
             </p>
           )}
         </section>
+
+        <DesktopSettingsSection />
       </div>
     </div>
   )

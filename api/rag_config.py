@@ -60,8 +60,18 @@ def _path(name: str, default: Path) -> Path:
 # --- Storage -----------------------------------------------------------------
 
 # Uploaded originals (kept so documents can be re-indexed) and the Chroma data.
-DOCUMENTS_DIR = _path("DOCUMENTS_DIR", BASE_DIR / "documents")
-VECTOR_DB_DIR = _path("VECTOR_DB_DIR", BASE_DIR / "vectordb")
+_DEFAULT_DOCUMENTS_DIR = (
+    config.DESKTOP_LAYOUT["documents"]
+    if getattr(config, "DESKTOP_MODE", False)
+    else BASE_DIR / "documents"
+)
+_DEFAULT_VECTOR_DB_DIR = (
+    config.DESKTOP_LAYOUT["vectordb"]
+    if getattr(config, "DESKTOP_MODE", False)
+    else BASE_DIR / "vectordb"
+)
+DOCUMENTS_DIR = _path("DOCUMENTS_DIR", _DEFAULT_DOCUMENTS_DIR)
+VECTOR_DB_DIR = _path("VECTOR_DB_DIR", _DEFAULT_VECTOR_DB_DIR)
 
 ALLOWED_EXTENSIONS = {".txt", ".md", ".pdf", ".docx"}
 MAX_UPLOAD_BYTES = _int("MAX_UPLOAD_MB", 25) * 1024 * 1024

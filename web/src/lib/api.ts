@@ -15,10 +15,18 @@ import type {
   SystemStatus,
 } from '@/types'
 
-// Backend API URL from environment variables with development fallback.
+// Backend API URL. Web development uses VITE_API_URL (or port 8000); the
+// Tauri shell provides its dynamically chosen loopback URL before rendering.
 // The frontend never talks to llama.cpp directly.
-export const API_URL =
-  import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000'
+let apiUrl = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000'
+
+export function getApiUrl(): string {
+  return apiUrl
+}
+
+export function configureApiUrl(url: string): void {
+  apiUrl = url.replace(/\/+$/, '')
+}
 
 export class ApiError extends Error {
   status: number
@@ -71,7 +79,7 @@ async function requestJson<T>(
   path: string,
   init?: RequestInit,
 ): Promise<T> {
-  const response = await fetch(`${API_URL}${path}`, init)
+  const response = await fetch(`${apiUrl}${path}`, init)
   if (!response.ok) {
     throw await responseError(response)
   }
@@ -184,7 +192,7 @@ export async function* sendChatStream(
   options: ChatOptions = {},
   signal?: AbortSignal,
 ): AsyncGenerator<string> {
-  const response = await fetch(`${API_URL}${chatPath(options, true)}`, {
+  const response = await fetch(`${apiUrl}${chatPath(options, true)}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -263,7 +271,7 @@ export async function downloadModel(
   onProgress: (progress: DownloadProgress) => void,
   signal?: AbortSignal,
 ): Promise<DownloadProgress> {
-  const response = await fetch(`${API_URL}/api/models/download`, {
+  const response = await fetch(`${apiUrl}/api/models/download`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ repo_id: repoId, filename, context }),

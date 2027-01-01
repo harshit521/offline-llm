@@ -1,0 +1,98 @@
+{
+  "release": "b13885",
+  "base_url": "https://github.com/ggml-org/llama.cpp/releases/download/b13885",
+  "platforms": {
+    "darwin-arm64": {
+      "variants": {
+        "metal": {
+          "label": "Apple Metal",
+          "archives": [
+            {
+              "name": "llama-b13885-bin-macos-arm64.tar.gz",
+              "size": 17999858,
+              "sha256": "68406154be80a54068aebdc8ede9e7721384d025fdcd234b34fa7a356ac352dd"
+            }
+          ]
+        }
+      }
+    },
+    "win32-x64": {
+      "variants": {
+        "cpu": {
+          "label": "CPU",
+          "archives": [
+            {
+              "name": "llama-b13885-bin-win-cpu-x64.zip",
+              "size": 27843962,
+              "sha256": "091f14f536c09b9280e18d5016552398a2a7c46ff41aa3722dd2ab0b29fc84ad"
+            }
+          ]
+        },
+        "vulkan": {
+          "label": "Vulkan",
+          "archives": [
+            {
+              "name": "llama-b13885-bin-win-vulkan-x64.zip",
+              "size": 31268856,
+              "sha256": "2e5159addd8133c7e98eb52a5fd49cba93a4fd72f1a32705f19ff96660644376"
+            }
+          ]
+        },
+        "cuda": {
+          "label": "CUDA 12.4",
+          "archives": [
+            {
+              "name": "cudart-llama-bin-win-cuda-12.4-x64.zip",
+              "size": 391443627,
+              "sha256": "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6"
+            },
+            {
+              "name": "llama-b13885-bin-win-cuda-12.4-x64.zip",
+              "size": 393925496,
+              "sha256": "0ea2786b1c7d668b22d86b7e202c7d4d1c94e6e6fd374ab4081f0494011acd4f"
+            }
+          ]
+        }
+      }
+    },
+    "linux-x64": {
+      "variants": {
+        "cpu": {
+          "label": "CPU",
+          "archives": [
+            {
+              "name": "llama-b13885-bin-ubuntu-x64.tar.gz",
+              "size": 24931929,
+              "sha256": "8f9a337b5a83e8f018519db79dca2c10980569e0e622df1da090932753d0fd37"
+            }
+          ]
+        },
+        "vulkan": {
+          "label": "Vulkan",
+          "archives": [
+            {
+              "name": "llama-b13885-bin-ubuntu-vulkan-x64.tar.gz",
+              "size": 33146662,
+              "sha256": "62f9fbf396a9d57bd63e1e907e675d5a6babe369f6a534ec63a8a2681f7626df"
+            }
+          ]
+        },
+        "cuda": {
+          "label": "CUDA 12.8",
+          "archives": [
+            {
+              "name": "cudart-llama-b13885-bin-ubuntu-cuda-12.8-x64.tar.gz",
+              "size": 594373581,
+              "sha256": "174b6a890d77ecf5c145f3cee05c12168bb913971946530895871fa8874b9757"
+            },
+            {
+              "name": "llama-b13885-bin-ubuntu-cuda-12.8-x64.tar.gz",
+              "size": 245446634,
+              "sha256": "563b99091e2fbc1959dd9a299ed1ad53376c5c41950fdd7409dd429439f19211"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

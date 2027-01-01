@@ -84,3 +84,9 @@ api/vectordb/
 .cache/
 dist/
 build/
+# Desktop build output (sidecar binaries, Rust target, generated schemas)
+src-tauri/binaries/
+src-tauri/target/
+src-tauri/gen/
+api/build/
+api/dist/
